@@ -1,0 +1,770 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Media Downloader 统一媒体下载中心</title>
+  <link rel="stylesheet" href="/static/style.css?v=20261225" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">MD</span>
+      <div>
+        <h1>Media Downloader</h1>
+        <p id="topSub">插件化统一媒体下载中心</p>
+      </div>
+    </div>
+    <nav class="main-nav">
+      <button class="nav-tab" data-tab="hc">Happy Capy</button>
+      <button class="nav-tab" data-tab="vs">B站 / YouTube</button>
+      <button class="nav-tab" data-tab="pod">有声书 / 播客</button>
+      <button class="nav-tab" data-tab="wb">微博</button>
+      <button class="nav-tab" data-tab="tg">Telegram</button>
+      <button class="nav-tab" data-tab="gdl">X / Gallery-DL</button>
+      <button class="nav-tab" data-tab="dy">抖音 / TikTok</button>
+      <button class="nav-tab active" data-tab="generic">通用 / 快捷投递</button>
+      <button class="nav-tab" data-tab="queue">统一队列 <span id="globalBadge" class="badge">0</span></button>
+      <button class="nav-tab" data-tab="settings">设置</button>
+    </nav>
+    <div class="disk-pill" id="diskInfo">剩余: --</div>
+  </header>
+
+  <!-- Tab 1: Happy Capy -->
+  <section id="tab-hc" class="page hc-layout">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <div class="row-gap">
+          <input id="hcWidgetsUrl" type="text" placeholder="widgets.json 地址" />
+          <button id="hcSyncBtn" class="btn btn-primary btn-sm">同步</button>
+        </div>
+        <input id="hcProviderFilter" type="text" placeholder="筛选组件名称..." />
+        <div class="row-between">
+          <button id="hcHealthBtn" class="btn btn-secondary btn-sm">检测状态</button>
+          <label class="check-label"><input type="checkbox" id="hcHideBad" /> 隐藏异常</label>
+        </div>
+        <div class="row-between muted">
+          <span id="hcProviderCount">0 个组件</span>
+          <button id="hcClearMulti" class="link-btn">清空多选</button>
+        </div>
+      </div>
+      <div id="hcProviderList" class="provider-list"></div>
+    </aside>
+
+    <div class="hc-main">
+      <div class="search-bar">
+        <input id="hcSearchKw" type="text" placeholder="输入影片 / 资源名称搜索..." />
+        <select id="hcSearchScope">
+          <option value="single">当前组件</option>
+          <option value="multi">多选组件 (0)</option>
+          <option value="all">全部后端组件</option>
+        </select>
+        <button id="hcSearchBtn" class="btn btn-primary">搜索影片</button>
+        <button id="hcExitSearchBtn" class="btn btn-ghost hidden">返回分类</button>
+      </div>
+
+      <div id="hcSearchProg" class="progress-banner hidden">
+        <div id="hcSearchProgText" class="pb-text"></div>
+        <div class="pb-track"><div id="hcSearchProgFill" class="pb-fill"></div></div>
+      </div>
+
+      <div id="hcProviderHeader" class="panel-bar hidden">
+        <strong id="hcCurTitle"></strong>
+        <label class="check-label proxy-pill">
+          <input type="checkbox" id="hcProxyBox" />
+          <span id="hcProxyLabel">使用代理</span>
+        </label>
+      </div>
+
+      <div id="hcCategories" class="category-bar"></div>
+
+      <div class="panel-bar">
+        <div class="row-gap">
+          <label class="check-label"><input type="checkbox" id="hcSelectAll" /> 全选</label>
+          <button id="hcEnqueueSel" class="btn btn-primary btn-sm">下载已选 (0)</button>
+        </div>
+        <div class="row-gap" id="hcRangeControls">
+          <span class="muted">前</span>
+          <input id="hcRangeCount" type="number" min="1" max="500" value="20" style="width:68px" />
+          <span class="muted">条</span>
+          <button id="hcEnqueueCount" class="btn btn-secondary btn-sm">下载前 N 条</button>
+          <button id="hcEnqueueAll" class="btn btn-warn btn-sm">下载全部</button>
+        </div>
+      </div>
+
+      <div id="hcGrid" class="items-grid"></div>
+
+      <div id="hcPager" class="pager-bar">
+        <button id="hcPrevPage" class="btn btn-ghost btn-sm">上一页</button>
+        <span id="hcPageInfo">第 1 / 1 页</span>
+        <button id="hcNextPage" class="btn btn-ghost btn-sm">下一页</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab: B站 / YouTube -->
+  <section id="tab-vs" class="page container">
+    <div class="stat-grid">
+      <div class="stat-card"><span class="muted">Cookie 状态</span><strong id="vsCookieMsg">--</strong><button id="vsCookieCloudBtn" class="link-btn">从 CookieCloud 同步 B站 &amp; YT</button></div>
+      <div class="stat-card"><span class="muted">存储统计（B站 / YouTube）</span><strong id="vsStorage">--</strong><span class="muted">各自独立归入 MediaDownloader</span></div>
+      <div class="stat-card"><span class="muted">追更监控源</span><strong id="vsSubCount">0</strong><span class="muted" id="vsLastSync">上次追更: --</span></div>
+      <div class="stat-card"><span class="muted">下次随机追更（22~27h）</span><strong id="vsNextSync">--</strong><button id="vsSyncNowBtn" class="btn btn-secondary btn-sm" style="margin-top:6px">立即追更</button></div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <h3>添加 B站 / YouTube 视频、合集或 UP 主</h3>
+        <textarea id="vsUrls" rows="4" placeholder="支持粘贴 B站分享文案、b23.tv、space.bilibili.com/UID、YouTube 视频/播放列表/@频道链接..."></textarea>
+        <div class="row-between" style="margin-top:8px;flex-wrap:wrap;gap:6px">
+          <div class="row-gap" style="flex-wrap:wrap">
+            <select id="vsQuality">
+              <option value="best">最高画质</option>
+              <option value="1080p">限制 1080P</option>
+              <option value="720p">限制 720P</option>
+            </select>
+            <select id="vsMode">
+              <option value="auto">智能增量（频道最新 N 期）</option>
+              <option value="full">全量扫描</option>
+            </select>
+            <input id="vsLimit" type="number" min="1" max="500" value="20" style="width:74px" title="单次追更上限" />
+            <select id="vsProxyMode">
+              <option value="auto">代理自动（YT走代理/B站直连）</option>
+              <option value="true">强制走代理</option>
+              <option value="false">强制直连</option>
+            </select>
+            <label class="check-label"><input type="checkbox" id="vsSubs" checked /> 下载中英字幕</label>
+          </div>
+          <button id="vsAddBtn" class="btn btn-primary">加入队列</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>UP 主 / 频道追更订阅</h3>
+        <div class="row-gap">
+          <input id="vsSubUrl" type="text" placeholder="UP主主页 / YouTube @频道 / 播放列表 URL" style="flex:1" />
+          <input id="vsSubLabel" type="text" placeholder="备注（可选）" style="width:120px" />
+          <button id="vsSubAddBtn" class="btn btn-secondary">添加</button>
+        </div>
+        <div id="vsSubsList" class="mini-list" style="margin-top:10px"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between">
+        <h3>B站 / YouTube 队列与历史</h3>
+        <div class="row-gap">
+          <button id="vsClearPendingBtn" class="btn btn-ghost btn-sm">清空待下载</button>
+          <button id="vsRefreshBtn" class="btn btn-ghost btn-sm">刷新</button>
+        </div>
+      </div>
+      <div id="vsQueueView" class="mini-list" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between">
+        <h3>运行日志（最近 250 行）</h3>
+        <button id="vsClearLogsBtn" class="btn btn-ghost btn-sm">清空日志</button>
+      </div>
+      <pre id="vsLogs" class="log-box">加载中...</pre>
+    </div>
+  </section>
+
+  <!-- Tab: 有声书 / 播客 -->
+  <section id="tab-pod" class="page container">
+    <div class="stat-grid">
+      <div class="stat-card"><span class="muted">落盘目标目录</span><strong id="podTargetDir">--</strong><span class="muted">直通 Audiobookshelf 扫库即听</span></div>
+      <div class="stat-card"><span class="muted">有声书库统计</span><strong id="podStorage">--</strong><span class="muted">自动附带封面与简介</span></div>
+      <div class="stat-card"><span class="muted">播客订阅源</span><strong id="podSubCount">0</strong><span class="muted" id="podLastSync">上次追更: --</span></div>
+      <div class="stat-card"><span class="muted">下次自动追更</span><strong id="podNextSync">--</strong><button id="podSyncNowBtn" class="btn btn-secondary btn-sm" style="margin-top:6px">立即同步</button></div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <h3>播客 / 长视频一键转有声书</h3>
+        <textarea id="podUrls" rows="4" placeholder="支持小宇宙播客单集/主页、Podcast RSS (.xml)、B站有声合集或 YouTube 长视频链接..."></textarea>
+        <div class="form-grid" style="margin-top:8px">
+          <label>自定义书名 / 专辑名（留空自动识别）
+            <input id="podBookName" type="text" placeholder="例如：商业沉思录" />
+          </label>
+          <div class="row-gap" style="align-items:end">
+            <label style="flex:1">输出格式
+              <select id="podFormat">
+                <option value="m4a">M4A（推荐·省空间带章节）</option>
+                <option value="mp3">MP3（全设备通用）</option>
+              </select>
+            </label>
+            <label style="width:90px">单次上限
+              <input id="podLimit" type="number" min="1" max="200" value="15" />
+            </label>
+            <button id="podAddBtn" class="btn btn-primary">转换入库</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>播客 / 频道定时订阅</h3>
+        <div class="row-gap">
+          <input id="podSubUrl" type="text" placeholder="小宇宙播客主页 / RSS 链接 / 视频合集 URL" style="flex:1" />
+          <input id="podSubBook" type="text" placeholder="专辑名（可选）" style="width:120px" />
+          <button id="podSubAddBtn" class="btn btn-secondary">添加</button>
+        </div>
+        <div id="podSubsList" class="mini-list" style="margin-top:10px"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between">
+        <h3>转换队列与历史</h3>
+        <div class="row-gap">
+          <button id="podClearPendingBtn" class="btn btn-ghost btn-sm">清空待转换</button>
+          <button id="podRefreshBtn" class="btn btn-ghost btn-sm">刷新</button>
+        </div>
+      </div>
+      <div id="podQueueView" class="mini-list" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between">
+        <h3>运行日志（最近 250 行）</h3>
+        <button id="podClearLogsBtn" class="btn btn-ghost btn-sm">清空日志</button>
+      </div>
+      <pre id="podLogs" class="log-box">加载中...</pre>
+    </div>
+  </section>
+
+  <!-- Tab: 微博 -->
+  <section id="tab-wb" class="page container">
+    <div class="stat-grid">
+      <div class="stat-card"><span class="muted">微博 Cookie 状态</span><strong id="wbCookieMsg">--</strong><div class="row-gap" style="margin-top:4px"><button id="wbCookieCloudBtn" class="link-btn">从 CookieCloud 同步</button></div></div>
+      <div class="stat-card"><span class="muted">存储统计（微博）</span><strong id="wbStorage">--</strong><span class="muted">支持图文与视频筛选</span></div>
+      <div class="stat-card"><span class="muted">关注博主</span><strong id="wbSubCount">0</strong><span class="muted" id="wbLastSync">上次追更: --</span></div>
+      <div class="stat-card"><span class="muted">下次随机追更（22~27h）</span><strong id="wbNextSync">--</strong><button id="wbSyncNowBtn" class="btn btn-secondary btn-sm" style="margin-top:6px">立即追更</button></div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <h3>添加微博博主或单条链接</h3>
+        <textarea id="wbUrls" rows="4" placeholder="支持粘贴 weibo.com/u/UID、单条微博链接、m.weibo.cn/detail/... 等..."></textarea>
+        <div class="row-between" style="margin-top:8px;flex-wrap:wrap;gap:6px">
+          <div class="row-gap">
+            <select id="wbFilter">
+              <option value="all">图文 + 视频全下</option>
+              <option value="image">仅下载图片</option>
+              <option value="video">仅下载视频</option>
+            </select>
+            <select id="wbMode">
+              <option value="auto">最新 N 条（增量）</option>
+              <option value="full">全量扫描</option>
+            </select>
+            <input id="wbLimit" type="number" min="1" max="500" value="40" style="width:74px" />
+          </div>
+          <button id="wbAddBtn" class="btn btn-primary">加入队列</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>微博博主定时追更</h3>
+        <div class="row-gap">
+          <input id="wbSubUrl" type="text" placeholder="微博博主主页 URL" style="flex:1" />
+          <select id="wbSubFilter" style="width:110px">
+            <option value="all">全部</option>
+            <option value="image">仅图片</option>
+            <option value="video">仅视频</option>
+          </select>
+          <input id="wbSubLabel" type="text" placeholder="备注（可选）" style="width:110px" />
+          <button id="wbSubAddBtn" class="btn btn-secondary">添加</button>
+        </div>
+        <div id="wbSubsList" class="mini-list" style="margin-top:10px"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between">
+        <h3>微博队列与历史</h3>
+        <div class="row-gap">
+          <button id="wbClearPendingBtn" class="btn btn-ghost btn-sm">清空待下载</button>
+          <button id="wbRefreshBtn" class="btn btn-ghost btn-sm">刷新</button>
+        </div>
+      </div>
+      <div id="wbQueueView" class="mini-list" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between">
+        <h3>运行日志（最近 250 行）</h3>
+        <button id="wbClearLogsBtn" class="btn btn-ghost btn-sm">清空日志</button>
+      </div>
+      <pre id="wbLogs" class="log-box">加载中...</pre>
+    </div>
+  </section>
+
+  <!-- Tab: Telegram -->
+  <section id="tab-tg" class="page container">
+    <div class="stat-grid">
+      <div class="stat-card"><span class="muted">客户端登录状态</span><strong id="tgAuthMsg">--</strong><div class="row-gap" style="margin-top:4px"><span class="muted" id="tgProxyInfo">--</span><button id="tgGoSettingsBtn" class="link-btn">账号设置</button></div></div>
+      <div class="stat-card"><span class="muted">存储统计（Telegram）</span><strong id="tgStorage">--</strong><span class="muted">支持大视频与断点续抓</span></div>
+      <div class="stat-card"><span class="muted">已订阅频道 / 群组</span><strong id="tgSubCount">0</strong><span class="muted" id="tgLastSync">上次归档: --</span></div>
+      <div class="stat-card"><span class="muted">下次自动归档（12~18h）</span><strong id="tgNextSync">--</strong><button id="tgSyncNowBtn" class="btn btn-secondary btn-sm" style="margin-top:6px">立即同步全部</button></div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <div class="row-between">
+          <h3>单次拉取频道 / 群组历史媒体</h3>
+          <button id="tgLoadDialogsBtn" class="btn btn-ghost btn-sm">拉取我的频道列表</button>
+        </div>
+        <select id="tgDialogSelect" style="width:100%;margin-top:8px">
+          <option value="">-- 登录后点右上角拉取已加入频道/群组，或直接在下方输入 --</option>
+        </select>
+        <div class="form-grid" style="margin-top:8px">
+          <label style="grid-column:1 / -1">频道 @用户名 / t.me 链接 / Chat ID
+            <input id="tgTargetInput" type="text" placeholder="@channel_name 或 https://t.me/xxx 或 -100..." />
+          </label>
+          <label>媒体筛选
+            <select id="tgMediaFilter">
+              <option value="media">仅图片 + 视频（推荐）</option>
+              <option value="video">仅视频</option>
+              <option value="photo">仅图片</option>
+              <option value="all">全部（含文档附件）</option>
+            </select>
+          </label>
+          <label>拉取消息数上限
+            <input id="tgLimit" type="number" min="1" max="1000" value="50" />
+          </label>
+        </div>
+        <div class="row-between" style="margin-top:10px">
+          <span class="muted">单线程限速防风控 · 跳过已存在文件</span>
+          <button id="tgAddBtn" class="btn btn-primary">加入归档队列</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>频道 / 群组增量监控订阅</h3>
+        <div class="row-gap">
+          <input id="tgSubTarget" type="text" placeholder="@频道名 / t.me 链接 / ID" style="flex:1" />
+          <select id="tgSubFilter" style="width:110px">
+            <option value="media">图片+视频</option>
+            <option value="video">仅视频</option>
+            <option value="photo">仅图片</option>
+            <option value="all">全部</option>
+          </select>
+          <input id="tgSubLabel" type="text" placeholder="备注（可选）" style="width:110px" />
+          <button id="tgSubAddBtn" class="btn btn-secondary">添加</button>
+        </div>
+        <div id="tgSubsList" class="mini-list" style="margin-top:10px"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between">
+        <h3>Telegram 归档队列与历史</h3>
+        <div class="row-gap">
+          <button id="tgClearPendingBtn" class="btn btn-ghost btn-sm">清空待下载</button>
+          <button id="tgRefreshBtn" class="btn btn-ghost btn-sm">刷新</button>
+        </div>
+      </div>
+      <div id="tgQueueView" class="mini-list" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between">
+        <h3>运行日志（最近 250 行）</h3>
+        <button id="tgClearLogsBtn" class="btn btn-ghost btn-sm">清空日志</button>
+      </div>
+      <pre id="tgLogs" class="log-box">加载中...</pre>
+    </div>
+  </section>
+
+  <!-- Tab 2: X / Gallery-DL -->
+  <section id="tab-gdl" class="page container">
+    <div class="stat-grid">
+      <div class="stat-card"><span class="muted">Cookie 状态</span><strong id="gdlCookieMsg">--</strong><div class="row-gap" style="margin-top:4px"><button id="gdlCookieBtn" class="link-btn">更新 Cookie</button><button id="gdlCookieCloudBtn" class="link-btn">从 CookieCloud 同步</button></div></div>
+      <div class="stat-card"><span class="muted">存储统计（X）</span><strong id="gdlStorage">--</strong><span class="muted" id="gdlVersions">--</span></div>
+      <div class="stat-card"><span class="muted">已建档博主（增量追更）</span><strong id="gdlInitCount">0</strong><span class="muted" id="gdlLastSync">上次追更: --</span></div>
+      <div class="stat-card"><span class="muted">下次随机追更（22~27h）</span><strong id="gdlNextSync">--</strong><button id="gdlSyncNowBtn" class="btn btn-secondary btn-sm" style="margin-top:6px">立即追更</button></div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <h3>添加下载任务（严格单线程串行防风控）</h3>
+        <textarea id="gdlUrls" rows="4" placeholder="每行一个 X 博主链接、@用户名、X 列表链接或媒体链接..."></textarea>
+        <div class="row-between" style="margin-top:8px">
+          <div class="row-gap">
+            <select id="gdlMode">
+              <option value="auto">智能模式（已建档自动增量 -A 10）</option>
+              <option value="full">强制全量扫描</option>
+              <option value="ytdl">yt-dlp 视频下载</option>
+              <option value="audio">yt-dlp 仅提取音频</option>
+            </select>
+            <label class="check-label"><input type="checkbox" id="gdlUseProxy" checked /> 走代理</label>
+          </div>
+          <button id="gdlAddBtn" class="btn btn-primary">加入串行队列</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>订阅监控源（自动展开 X 列表 / 定时追更）</h3>
+        <div class="row-gap">
+          <input id="gdlSubUrl" type="text" placeholder="X 列表 URL / 博主 URL / @用户名" style="flex:1" />
+          <input id="gdlSubLabel" type="text" placeholder="备注（可选）" style="width:120px" />
+          <button id="gdlSubAddBtn" class="btn btn-secondary">添加</button>
+        </div>
+        <div id="gdlSubsList" class="mini-list" style="margin-top:10px"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between">
+        <h3>串行队列与历史</h3>
+        <div class="row-gap">
+          <button id="gdlClearPendingBtn" class="btn btn-ghost btn-sm">清空待下载</button>
+          <button id="gdlRefreshBtn" class="btn btn-ghost btn-sm">刷新</button>
+        </div>
+      </div>
+      <div id="gdlQueueView" class="mini-list" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between">
+        <h3>运行日志（最近 250 行）</h3>
+        <button id="gdlClearLogsBtn" class="btn btn-ghost btn-sm">清空日志</button>
+      </div>
+      <pre id="gdlLogs" class="log-box">加载中...</pre>
+    </div>
+  </section>
+
+  <!-- Tab 2.5: 抖音 / TikTok -->
+  <section id="tab-dy" class="page container">
+    <div class="stat-grid">
+      <div class="stat-card"><span class="muted">Cookie 状态</span><strong id="dyCookieMsg">--</strong><div class="row-gap" style="margin-top:4px"><button id="dyCookieBtn" class="link-btn">更新抖音 Cookie</button><button id="dyCookieCloudBtn" class="link-btn">从 CookieCloud 同步</button></div></div>
+      <div class="stat-card"><span class="muted">存储统计（抖音）</span><strong id="dyStorage">--</strong><span class="muted" id="dyBackendMsg">--</span></div>
+      <div class="stat-card"><span class="muted">已建档博主 · 去重库</span><strong id="dyInitCount">0</strong><span class="muted" id="dyLastSync">上次追更: --</span></div>
+      <div class="stat-card"><span class="muted">下次随机追更（22~27h）</span><strong id="dyNextSync">--</strong><button id="dySyncNowBtn" class="btn btn-secondary btn-sm" style="margin-top:6px">立即追更</button></div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <h3>添加抖音 / TikTok 下载任务（单条免 Cookie / 主页全集）</h3>
+        <textarea id="dyUrls" rows="4" placeholder="支持直接粘贴：整段抖音分享口令、单条视频链接、或博主主页链接 (douyin.com/user/...)，每行一条..."></textarea>
+        <div class="row-between" style="margin-top:8px">
+          <div class="row-gap">
+            <select id="dyMode">
+              <option value="auto">智能模式（已建档博主自动增量追更）</option>
+              <option value="full">强制全量扫描账号作品</option>
+            </select>
+            <select id="dyTab">
+              <option value="post">发布作品 (post)</option>
+              <option value="favorite">喜欢列表 (favorite)</option>
+            </select>
+          </div>
+          <button id="dyAddBtn" class="btn btn-primary">加入下载队列</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>博主追更监控（自动抓取全部作品 + 增量跳过）</h3>
+        <div class="row-gap">
+          <input id="dySubUrl" type="text" placeholder="抖音博主主页链接 / 分享口令" style="flex:1" />
+          <input id="dySubLabel" type="text" placeholder="备注（可选）" style="width:120px" />
+          <button id="dySubAddBtn" class="btn btn-secondary">添加</button>
+        </div>
+        <div id="dySubsList" class="mini-list" style="margin-top:10px"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between">
+        <h3>抖音串行队列与历史</h3>
+        <div class="row-gap">
+          <button id="dyClearPendingBtn" class="btn btn-ghost btn-sm">清空待下载</button>
+          <button id="dyRefreshBtn" class="btn btn-ghost btn-sm">刷新</button>
+        </div>
+      </div>
+      <div id="dyQueueView" class="mini-list" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between">
+        <h3>运行日志（最近 250 行）</h3>
+        <button id="dyClearLogsBtn" class="btn btn-ghost btn-sm">清空日志</button>
+      </div>
+      <pre id="dyLogs" class="log-box">加载中...</pre>
+    </div>
+  </section>
+
+  <!-- Tab 3: 通用测试 & 智能投递 -->
+  <section id="tab-generic" class="page active container">
+    <div class="card" style="margin-bottom:14px">
+      <div class="row-between">
+        <h3>智能快捷投递（混合口令自动分流 · 支持 iOS 快捷指令联动）</h3>
+        <button id="copyIngestGuideBtn" class="btn btn-ghost btn-sm">复制 iOS 快捷指令配置参数</button>
+      </div>
+      <p class="muted" style="margin:4px 0 10px">直接粘贴来自抖音、B站、YouTube、微博、X、小宇宙的任意文本或链接（支持一次多条混排），自动分流至对应下载引擎。接口地址：<code id="ingestEndpointUrl">POST /api/ingest</code></p>
+      <textarea id="ingestTextInput" rows="3" placeholder="粘贴分享口令或任意平台链接..."></textarea>
+      <div class="row-between" style="margin-top:8px">
+        <div class="row-gap">
+          <select id="ingestTargetHint">
+            <option value="auto">智能识别平台（推荐）</option>
+            <option value="podcast">强制转有声书（抽音频入 Audiobookshelf）</option>
+          </select>
+          <select id="ingestWbFilter">
+            <option value="all">微博默认：全部</option>
+            <option value="image">微博仅图片</option>
+            <option value="video">微博仅视频</option>
+          </select>
+        </div>
+        <button id="ingestSubmitBtn" class="btn btn-primary">一键智能分流下载</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>通用 URL 下载测试（自动识别直链 MP4 / .m3u8 / yt-dlp 站点）</h3>
+      <p class="muted" style="margin:4px 0 10px">支持 YouTube、B站、X、直链 MP4、HLS (.m3u8) 等。默认落盘到 <code>/downloads/MediaDownloader/通用/</code>。</p>
+      <div class="form-grid">
+        <label style="grid-column:1 / -1">目标链接 URL
+          <input id="genUrl" type="text" placeholder="https://..." />
+        </label>
+        <label>下载引擎模式
+          <select id="genMode">
+            <option value="auto">自动识别（推荐）</option>
+            <option value="ytdlp">强制 yt-dlp（视频站点）</option>
+            <option value="audio">强制 yt-dlp 仅音频 (MP3)</option>
+            <option value="m3u8">强制 m3u8（N_m3u8DL-RE）</option>
+            <option value="direct">强制 HTTP 直链下载</option>
+          </select>
+        </label>
+        <label>保存子目录（位于 /downloads/MediaDownloader/ 下）
+          <input id="genSubdir" type="text" placeholder="通用" />
+        </label>
+        <label>自定义文件名（可选，直链/m3u8有效）
+          <input id="genTitle" type="text" placeholder="留空自动推断" />
+        </label>
+        <label>自定义 Referer（可选，防盗链用）
+          <input id="genReferer" type="text" placeholder="https://..." />
+        </label>
+      </div>
+      <div class="row-between" style="margin-top:12px">
+        <div class="row-gap">
+          <label class="check-label"><input type="checkbox" id="genProxy" checked /> 走局域网代理</label>
+          <label class="check-label" title="默认开启：避免 YouTube 等带 list=... 参数的链接把整个播放列表/电台全下载下来"><input type="checkbox" id="genNoPlaylist" checked /> 仅下载当前视频（忽略播放列表）</label>
+        </div>
+        <button id="genAddBtn" class="btn btn-primary">提交测试下载</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between">
+        <h3>通用测试任务列表</h3>
+        <button id="genRefreshBtn" class="btn btn-ghost btn-sm">刷新</button>
+      </div>
+      <div id="genTaskList" class="task-list" style="margin-top:10px"></div>
+    </div>
+  </section>
+
+  <!-- Tab 4: 统一队列 -->
+  <section id="tab-queue" class="page container">
+    <div class="panel-bar">
+      <div class="row-gap">
+        <select id="uqEngine">
+          <option value="all">全部引擎</option>
+          <option value="happy_capy">Happy Capy</option>
+          <option value="video_subs">B站 / YouTube</option>
+          <option value="podcast">有声书 / 播客</option>
+          <option value="weibo">微博</option>
+          <option value="telegram">Telegram</option>
+          <option value="gallery_dl">X / Gallery-DL</option>
+          <option value="douyin">抖音 / TikTok</option>
+          <option value="generic">通用测试</option>
+        </select>
+        <select id="uqStatus">
+          <option value="all">全部状态</option>
+          <option value="downloading">下载中</option>
+          <option value="resolving">解析中</option>
+          <option value="queued">排队中</option>
+          <option value="completed">已完成</option>
+          <option value="failed">失败</option>
+          <option value="canceled">已取消</option>
+        </select>
+        <button id="uqRefreshBtn" class="btn btn-ghost btn-sm">刷新</button>
+      </div>
+      <div class="row-gap">
+        <button id="uqClearHcBtn" class="btn btn-ghost btn-sm">清理 Happy Capy 已完成</button>
+      </div>
+    </div>
+    <div id="uqList" class="task-list"></div>
+  </section>
+
+  <!-- Tab 5: 全局设置 -->
+  <section id="tab-settings" class="page container">
+    <div class="card">
+      <h3>全局设置（统一代理与各引擎参数）</h3>
+      <div class="form-grid" style="margin-top:10px">
+        <label style="grid-column:1 / -1">全局局域网代理地址（可选，如不需要代理可留空）
+          <input id="setProxyUrl" type="text" placeholder="例如 http://127.0.0.1:7890" />
+        </label>
+        <details id="hcSettingsDetails" style="grid-column:1 / -1;border:1px solid var(--border, #2a3140);border-radius:8px;padding:10px 12px">
+          <summary class="muted" style="cursor:pointer;user-select:none;font-weight:600">展开 Happy Capy 配置（订阅地址、并发与目录模板）</summary>
+          <div class="form-grid" style="margin-top:10px">
+            <label style="grid-column:1 / -1">Happy Capy 订阅地址 (widgets.json)
+              <input id="setHcWidgets" type="text" placeholder="例如 http://your-server:8789/widgets.json" />
+            </label>
+            <label>Happy Capy 最大并发下载数
+              <input id="setHcConc" type="number" min="1" max="6" />
+            </label>
+            <label>Happy Capy 单任务分片线程数
+              <input id="setHcThreads" type="number" min="1" max="16" />
+            </label>
+            <label>Happy Capy 跨组件搜索并发
+              <input id="setHcSearchConc" type="number" min="1" max="16" />
+            </label>
+            <label>Happy Capy 单组件搜索超时 (秒)
+              <input id="setHcSearchTimeout" type="number" min="3" max="30" />
+            </label>
+            <label>Happy Capy「下载全部」软上限
+              <input id="setHcBatchLimit" type="number" min="10" max="1000" />
+            </label>
+            <label>Happy Capy 目录保存模板
+              <select id="setHcFolder">
+                <option value="provider_category">组件 / 类别 / 标题.mp4</option>
+                <option value="provider">组件 / 标题.mp4</option>
+                <option value="flat">平铺 / 标题.mp4</option>
+              </select>
+            </label>
+          </div>
+        </details>
+        <label>通用测试引擎并发数
+          <input id="setGenConc" type="number" min="1" max="6" />
+        </label>
+        <label>通用测试默认子目录
+          <input id="setGenSubdir" type="text" placeholder="通用" />
+        </label>
+        <label>有声书 / 播客落盘目录模式
+          <select id="setPodcastOutputMode">
+            <option value="audiobooks">直通 Audiobookshelf（/audiobooks）</option>
+            <option value="downloads">归集目录（/downloads/MediaDownloader/有声书）</option>
+          </select>
+        </label>
+        <label>快捷投递安全密钥（可选，供 /api/ingest 校验）
+          <input id="setIngestToken" type="text" placeholder="留空表示局域网免密直投" />
+        </label>
+        <label class="check-label" style="grid-column:1 / -1;margin-top:2px">
+          <input id="setEmbyNfo" type="checkbox" />
+          视频下载完成后自动生成 Emby 刮削文件（.nfo 与博主合集 tvshow.nfo）
+        </label>
+        <div style="grid-column:1 / -1;border-top:1px solid var(--border, #2a3140);margin:6px 0;padding-top:12px">
+          <div class="row-between">
+            <strong>CookieCloud 自动同步（抖音 / TikTok / X / B站 / YouTube / 微博）</strong>
+            <span id="cookieCloudPwdStatus" class="muted">--</span>
+          </div>
+        </div>
+        <label style="grid-column:1 / -1">CookieCloud 服务器地址
+          <input id="setCookieCloudUrl" type="text" placeholder="例如 http://your-nas:3000/cookiecloud" />
+        </label>
+        <label>用户 KEY · UUID
+          <input id="setCookieCloudUuid" type="text" placeholder="输入你的 CookieCloud UUID" />
+        </label>
+        <label>端对端加密密码
+          <input id="setCookieCloudPassword" type="password" autocomplete="new-password" placeholder="输入端对端加密密码（保存后脱敏隐藏）" />
+        </label>
+        <label class="check-label" style="grid-column:1 / -1;margin-top:2px">
+          <input id="setCookieCloudAutoSync" type="checkbox" checked />
+          定时追更前自动从 CookieCloud 拉取最新抖音 &amp; X Cookie
+        </label>
+      </div>
+      <div class="row-between" style="margin-top:14px">
+        <span id="cookieCloudSyncMsg" class="muted">Gallery-DL 为保护 X 账号安全固定单线程串行执行，默认目录 /downloads/MediaDownloader/X</span>
+        <div class="row-gap">
+          <button id="syncCookieCloudSettingsBtn" class="btn btn-secondary">保存并立即同步 CookieCloud</button>
+          <button id="saveSettingsBtn" class="btn btn-primary">保存全部设置</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row-between">
+        <div class="row-gap" style="flex-wrap:wrap">
+          <h3 style="margin:0">Telegram 客户端配置与登录认证</h3>
+          <span id="tgSettingsAuthStatus" class="muted">--</span>
+          <span id="tgHashStatus" class="muted"></span>
+        </div>
+        <button id="tgLogoutBtn" class="btn btn-ghost btn-sm">注销当前会话</button>
+      </div>
+      <details id="tgAuthDetails" style="margin-top:10px">
+        <summary class="muted" style="cursor:pointer;user-select:none">展开配置 API ID / API Hash 或登录 / 切换 Telegram 账号</summary>
+        <div class="form-grid" style="margin-top:10px">
+          <label>Telegram API ID（my.telegram.org 申请）
+            <input id="setTgApiId" type="text" autocomplete="off" placeholder="数字 ID，例如 12345678" />
+          </label>
+          <label>Telegram API Hash
+            <input id="setTgApiHash" type="password" autocomplete="new-password" placeholder="输入 api_hash（保存后脱敏隐藏）" />
+          </label>
+          <label>Telegram 代理通道
+            <select id="tgProxyOverride">
+              <option value="global">跟随全局代理（推荐）</option>
+              <option value="socks5">切换局域网 SOCKS5（DEFAULT_SOCKS5_PROXY）</option>
+              <option value="direct">直连（不使用代理）</option>
+            </select>
+          </label>
+          <label>手机号（含国际区号，如 +86）
+            <input id="tgPhoneInput" type="text" autocomplete="off" placeholder="+8613800138000" />
+          </label>
+          <label>收到的验证码
+            <input id="tgCodeInput" type="text" autocomplete="one-time-code" placeholder="5位验证码" />
+          </label>
+          <label>两步验证云密码（仅开启2FA时填写）
+            <input id="tg2faInput" type="password" autocomplete="new-password" placeholder="无两步验证可留空" />
+          </label>
+        </div>
+        <div class="row-between" style="margin-top:10px;gap:10px;flex-wrap:wrap">
+          <span id="tgAuthHint" class="muted">发码后若已登录过其他设备，验证码会先发到 Telegram App 内官方聊天「Telegram」中</span>
+          <div class="row-gap">
+            <button id="tgSendCodeBtn" class="btn btn-secondary">1. 发送验证码</button>
+            <button id="tgResendCodeBtn" class="btn btn-ghost">改用短信重发</button>
+            <button id="tgVerifyBtn" class="btn btn-primary">2. 验证登录</button>
+          </div>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- Cookie 安全更新弹窗 -->
+  <div id="cookieModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="row-between" style="margin-bottom:10px">
+        <h3 style="margin:0">更新 X Cookie（Netscape 格式）</h3>
+        <button id="closeCookieModal" class="link-btn">关闭</button>
+      </div>
+      <p class="muted" style="margin-top:0">粘贴后将直接覆写 <code>x-cookies.txt</code>，界面不会回显任何明文。</p>
+      <textarea id="cookieTextInput" rows="8" placeholder="# Netscape HTTP Cookie File..."></textarea>
+      <div class="row-between" style="margin-top:12px">
+        <span class="muted">需包含 auth_token 与 ct0</span>
+        <button id="saveCookieBtn" class="btn btn-primary">保存更新</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 抖音 / TikTok Cookie 安全更新弹窗 -->
+  <div id="dyCookieModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="row-between" style="margin-bottom:10px">
+        <h3 style="margin:0">更新抖音 / TikTok Cookie</h3>
+        <button id="closeDyCookieModal" class="link-btn">关闭</button>
+      </div>
+      <p class="muted" style="margin-top:0">在浏览器登录 <code>douyin.com</code> 后按 F12 → 网络(Network) → 任意请求头复制整段 <code>Cookie</code> 字符串粘贴即可，界面不会回显明文。</p>
+      <label style="display:block;margin-bottom:8px">抖音网页版 Cookie（抓取账号全部作品必填，单条视频可留空）
+        <textarea id="dyCookieInput" rows="5" placeholder="ttwid=...; sessionid=...; ..."></textarea>
+      </label>
+      <label style="display:block">TikTok Cookie（可选，仅下载 TikTok 时填写）
+        <textarea id="ttCookieInput" rows="2" placeholder="可选，不下载 TikTok 可留空"></textarea>
+      </label>
+      <div class="row-between" style="margin-top:12px">
+        <span class="muted">将自动同步到 TikTokDownloader 后端持久化</span>
+        <button id="saveDyCookieBtn" class="btn btn-primary">保存更新</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js?v=20261225"></script>
+</body>
+</html>

@@ -1,0 +1,56 @@
+services:
+  media-downloader:
+    # 若直接从 Docker Hub 拉取现成镜像，请把下面的 image 替换为发布后的用户名/media-downloader:latest
+    image: media-downloader:latest
+    build: .
+    container_name: media-downloader
+    restart: always
+    ports:
+      - "8791:8791"
+    environment:
+      - TZ=Asia/Shanghai
+      - CONFIG_ROOT=/config
+      - DOWNLOAD_ROOT=/downloads
+      - AUDIOBOOK_ROOT=/audiobooks
+      # 可选：填写你的局域网代理（无需代理留空即可）
+      - DEFAULT_PROXY_URL=
+      - DEFAULT_SOCKS5_PROXY=
+      # 可选：Happy Capy widgets.json 默认地址与 CookieCloud 默认地址
+      - DEFAULT_WIDGETS_URL=
+      - DEFAULT_COOKIECLOUD_URL=
+      - DEFAULT_COOKIECLOUD_UUID=
+      - TIKTOK_DOWNLOADER_URL=http://tiktok-downloader:5555
+    volumes:
+      - ./config/media_downloader:/config/media_downloader
+      - ./config/happy_capy:/config/happy_capy
+      - ./config/gallery_dl:/config/gallery_dl
+      - ./downloads:/downloads
+      - ./audiobooks:/audiobooks
+    depends_on:
+      - tiktok-downloader
+
+  # 抖音 / TikTok 伴生解析服务（不需要抖音/TikTok时可移除此服务及 depends_on）
+  tiktok-downloader:
+    image: joeanamier/tiktok-downloader:latest
+    container_name: tiktok-downloader
+    restart: always
+    ports:
+      - "5555:5555"
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./config/tiktok_downloader:/app/Volume
+    command:
+      - python
+      - -c
+      - |
+        import asyncio
+        from src.application import TikTokDownloader
+        async def boot():
+            async with TikTokDownloader() as d:
+                d.project_info()
+                d.check_config()
+                await d.check_settings(False)
+                await d.database.update_config_data("Disclaimer", 1)
+                await d.server()
+        asyncio.run(boot())

@@ -1,0 +1,357 @@
+"""专项扩展组件适配器：黄果短剧 (huangguo_ai) 与 MissAV (missav)。"""
+from __future__ import annotations
+
+import html as html_lib
+import re
+import time
+from typing import Any
+from urllib.parse import quote, urljoin
+
+import httpx
+
+DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+)
+
+HUANGGUO_ID = "huangguo_ai"
+HUANGGUO_TITLE = "黄果短剧"
+HUANGGUO_CATEGORIES: list[dict[str, str]] = [
+    {"id": "recommend", "title": "热门精选"},
+    {"id": "newest", "title": "最近上新"},
+    {"id": "ai-duanju", "title": "AI成人短剧"},
+    {"id": "ai-manju", "title": "AI成人漫剧"},
+    {"id": "rank-hot", "title": "热播榜"},
+    {"id": "rank-recommend", "title": "推荐榜"},
+    {"id": "rank-potential", "title": "潜力榜"},
+]
+
+MISSAV_ID = "missav"
+MISSAV_TITLE = "MissAV"
+
+# 部分后端组件的 /api/v1/providers 返回分类不完整，按播放器 JS 定义补全
+CATEGORY_OVERRIDES: dict[str, list[dict[str, str]]] = {
+    "hongguo": [
+        {"id": "rank-hot", "title": "热播榜"},
+        {"id": "rank-live", "title": "真人剧榜"},
+        {"id": "rank-comic", "title": "漫剧榜"},
+        {"id": "rank-ai", "title": "AI 剧榜"},
+        {"id": "short", "title": "短剧·全部"},
+        {"id": "short-new", "title": "短剧·新剧"},
+        {"id": "comic", "title": "漫剧·全部"},
+        {"id": "short-male", "title": "男频短剧"},
+        {"id": "short-female", "title": "女频短剧"},
+        {"id": "short-urban", "title": "都市现代"},
+        {"id": "short-ancient", "title": "古装宫廷"},
+        {"id": "short-fantasy", "title": "玄幻脑洞"},
+        {"id": "rank", "title": "榜单汇总"},
+    ],
+    "x5x5": [
+        {"id": "/category/1/", "title": "大陆视频"},
+        {"id": "/category/2/", "title": "日韩精选"},
+        {"id": "/category/3/", "title": "欧美高清"},
+        {"id": "/category/4/", "title": "动漫精品"},
+        {"id": "/category/5/", "title": "三级经典"},
+        {"id": "/tags/%e7%83%ad%e9%97%a8%e9%bb%91%e6%96%99/", "title": "热门黑料"},
+        {"id": "/tags/%e4%b8%ad%e6%96%87%e5%ad%97%e5%b9%95/", "title": "中文字幕"},
+        {"id": "/tags/%e7%bd%91%e7%ba%a2%e4%b8%bb%e6%92%ad/", "title": "网红主播"},
+        {"id": "/tags/%e9%ab%98%e6%b8%85%e6%97%a0%e7%a0%81/", "title": "高清无码"},
+    ],
+    "x8x8": [
+        {"id": "1", "title": "国产精品"},
+        {"id": "2", "title": "日韩精选"},
+        {"id": "3", "title": "欧美高清"},
+        {"id": "4", "title": "动漫二次元"},
+        {"id": "5", "title": "三级伦理"},
+        {"id": "all_tags", "title": "热门标签"},
+    ],
+}
+
+
+def apply_category_overrides(providers: list[dict[str, Any]]) -> None:
+    """用完整分类覆盖后端精简/缺失的 categories。"""
+    for p in providers:
+        pid = str(p.get("id") or "")
+        override = CATEGORY_OVERRIDES.get(pid)
+        if override and len(override) > len(p.get("categories") or []):
+            p["categories"] = [dict(c) for c in override]
+
+_ROUTE_CACHE: dict[str, Any] = {"base": "", "routes": [], "ts": 0.0}
+
+_CARD_LINK_RE = re.compile(
+    r'<a\b[^>]*href=["\']([^"\']*?/(?:video|detail)/(\d+)/?[^"\']*)["\'][^>]*>([\s\S]*?)</a>',
+    re.IGNORECASE,
+)
+_IMG_RE = re.compile(r'(?:data-original|data-src|src)=["\']([^"\']+\.(?:jpg|jpeg|png|webp)[^"\']*)["\']', re.IGNORECASE)
+_TITLE_ATTR_RE = re.compile(r'(?:title|alt)=["\']([^"\']{2,160})["\']', re.IGNORECASE)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def get_extra_providers_meta(base_providers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """构造需要补充进组件列表的专项组件元数据（黄果短剧 + MissAV）。"""
+    existing_ids = {p["id"] for p in base_providers}
+    extras: list[dict[str, Any]] = []
+
+    if HUANGGUO_ID not in existing_ids:
+        extras.append(
+            {
+                "id": HUANGGUO_ID,
+                "title": HUANGGUO_TITLE,
+                "version": "adapter",
+                "capabilities": ["browse", "detail", "home", "playback", "search"],
+                "categories": HUANGGUO_CATEGORIES,
+                "is_live": False,
+            }
+        )
+
+    if MISSAV_ID not in existing_ids:
+        # 复用 missav-official 的分类元数据（走后端通道更稳定，避免镜像站证书过期）
+        official = next((p for p in base_providers if p["id"] == "missav-official"), None)
+        cats = list(official.get("categories") or []) if official else []
+        extras.append(
+            {
+                "id": MISSAV_ID,
+                "title": MISSAV_TITLE,
+                "version": "backend-bridge",
+                "capabilities": ["browse", "detail", "home", "playback", "search"],
+                "categories": cats,
+                "is_live": False,
+            }
+        )
+    return extras
+
+
+async def _get_huangguo_routes(base_url: str, timeout: float = 10.0) -> list[str]:
+    """从 Happy Capy 后端拉取黄果短剧可用镜像，按延迟从低到高排序并缓存 10 分钟。"""
+    now = time.time()
+    if (
+        _ROUTE_CACHE["base"] == base_url
+        and _ROUTE_CACHE["routes"]
+        and now - float(_ROUTE_CACHE["ts"]) < 600
+    ):
+        return list(_ROUTE_CACHE["routes"])
+
+    routes: list[str] = []
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout), trust_env=False) as client:
+            resp = await client.get(f"{base_url}/api/v1/huangguo/routes")
+            resp.raise_for_status()
+            data = resp.json()
+        statuses = data.get("statuses") or {}
+        scored: list[tuple[float, str]] = []
+        for r in data.get("routes") or []:
+            st = statuses.get(r) or {}
+            lat = float(st.get("latency") or 99.0)
+            if st.get("verified"):
+                scored.append((lat, str(r).rstrip("/")))
+            else:
+                scored.append((lat + 100.0, str(r).rstrip("/")))
+        scored.sort(key=lambda x: x[0])
+        routes = [r for _, r in scored]
+        primary = str(data.get("primary") or "").rstrip("/")
+        if primary and primary not in routes:
+            routes.append(primary)
+    except Exception:
+        pass
+
+    if not routes:
+        routes = ["https://huangguoai.com"]
+
+    _ROUTE_CACHE["base"] = base_url
+    _ROUTE_CACHE["routes"] = routes
+    _ROUTE_CACHE["ts"] = now
+    return routes
+
+
+async def _fetch_huangguo_html(
+    base_url: str,
+    path: str,
+    timeout: float = 10.0,
+    proxy_url: str | None = None,
+) -> tuple[str, str]:
+    """按测速顺序尝试镜像站抓取 HTML。"""
+    routes = await _get_huangguo_routes(base_url, timeout=8.0)
+    last_err: Exception | None = None
+    gone_status: int | None = None
+    headers = {"User-Agent": DEFAULT_UA, "Accept-Language": "zh-CN,zh;q=0.9"}
+    client_kwargs: dict[str, Any] = {
+        "timeout": httpx.Timeout(timeout),
+        "follow_redirects": True,
+        "trust_env": False,
+    }
+    if proxy_url:
+        client_kwargs["proxy"] = proxy_url
+    async with httpx.AsyncClient(**client_kwargs) as client:
+        for origin in routes[:4]:
+            url = origin + (path if path.startswith("/") else "/" + path)
+            try:
+                resp = await client.get(url, headers={**headers, "Referer": origin + "/"})
+                if resp.status_code == 200 and len(resp.text) > 1000:
+                    return origin, resp.text
+                if resp.status_code in (404, 410):
+                    gone_status = resp.status_code
+            except Exception as exc:
+                last_err = exc
+                continue
+    if gone_status in (404, 410):
+        raise RuntimeError(f"原站该分类已下线或不存在 (HTTP {gone_status}): {path}")
+    raise RuntimeError(f"黄果镜像站访问失败: {last_err or '无可用线路'}")
+
+
+def _parse_huangguo_cards(
+    base_url: str,
+    origin: str,
+    raw_html: str,
+    category_title: str,
+) -> list[dict[str, Any]]:
+    """从黄果 HTML 中提取去重后的视频卡片列表。"""
+    by_id: dict[str, dict[str, Any]] = {}
+    for m in _CARD_LINK_RE.finditer(raw_html):
+        _, vid, inner = m.group(1), m.group(2), m.group(3)
+        full_tag = m.group(0)
+
+        # 提取封面
+        cover = ""
+        im = _IMG_RE.search(inner)
+        if im:
+            raw_cover = html_lib.unescape(im.group(1)).strip()
+            if raw_cover and not raw_cover.startswith("data:"):
+                abs_cover = urljoin(origin + "/", raw_cover)
+                cover = f"{base_url}/api/v1/huangguo/cover?url={quote(abs_cover, safe='')}"
+
+        # 提取标题
+        title = ""
+        tm = _TITLE_ATTR_RE.search(full_tag)
+        if tm:
+            title = html_lib.unescape(tm.group(1)).strip()
+        if not title or len(title) < 2:
+            txt = html_lib.unescape(_TAG_RE.sub(" ", inner))
+            txt = re.sub(r"\s+", " ", txt).strip()
+            if txt:
+                title = txt[:100]
+
+        if not title:
+            continue
+
+        prev = by_id.get(vid)
+        # 优先保留带封面、标题更完整的卡片（跳过纯热搜文字链接）
+        if prev is None or (not prev["poster_url"] and cover) or (len(prev["title"]) < 4 and len(title) >= 4):
+            by_id[vid] = {
+                "provider_id": HUANGGUO_ID,
+                "provider_title": HUANGGUO_TITLE,
+                "item_id": vid,
+                "title": title,
+                "poster_url": cover or (prev["poster_url"] if prev else ""),
+                "description": "",
+                "remark": "",
+                "media_type": "movie",
+                "category_title": category_title,
+            }
+    return list(by_id.values())
+
+
+def _build_huangguo_path(category_id: str, page: int) -> str:
+    p = max(1, page)
+    if not category_id or category_id == "__home__":
+        return "/" if p == 1 else f"/page/{p}/"
+    if category_id == "recommend":
+        return "/recommend" if p == 1 else f"/recommend/page/{p}/"
+    if category_id == "newest":
+        return "/newest" if p == 1 else f"/newest/page/{p}/"
+    if category_id == "rank-hot":
+        return "/ranks/hot/" if p == 1 else f"/ranks/hot/page/{p}/"
+    if category_id == "rank-recommend":
+        return "/ranks/recommend/" if p == 1 else f"/ranks/recommend/page/{p}/"
+    if category_id == "rank-potential":
+        return "/ranks/potential/" if p == 1 else f"/ranks/potential/page/{p}/"
+    slug = category_id.strip("/")
+    return f"/{slug}/" if p == 1 else f"/{slug}/page/{p}/"
+
+
+async def huangguo_browse(
+    base_url: str,
+    category_id: str = "__home__",
+    category_title: str = "",
+    page: int = 1,
+    proxy_url: str | None = None,
+) -> dict[str, Any]:
+    path = _build_huangguo_path(category_id, page)
+    origin, raw_html = await _fetch_huangguo_html(base_url, path, proxy_url=proxy_url)
+    cat_label = category_title or "推荐/最新"
+    items = _parse_huangguo_cards(base_url, origin, raw_html, cat_label)
+    # 估算是否还有下一页
+    has_next = f"/page/{page + 1}/" in raw_html or "下一页" in raw_html
+    return {
+        "items": items,
+        "page": page,
+        "page_count": page + 5 if has_next else page,
+        "total": len(items),
+    }
+
+
+async def huangguo_search(
+    base_url: str,
+    keyword: str,
+    page: int = 1,
+    timeout: float = 12.0,
+    proxy_url: str | None = None,
+) -> dict[str, Any]:
+    kw = quote(keyword, safe="")
+    paths = [
+        f"/search/?keyword={kw}" + (f"&page={page}" if page > 1 else ""),
+        f"/search/video/{kw}/" + (f"page/{page}/" if page > 1 else ""),
+    ]
+    last_err: Exception | None = None
+    for path in paths:
+        try:
+            origin, raw_html = await _fetch_huangguo_html(base_url, path, timeout=timeout, proxy_url=proxy_url)
+            items = _parse_huangguo_cards(base_url, origin, raw_html, f"搜索:{keyword}")
+            if items:
+                return {
+                    "provider_id": HUANGGUO_ID,
+                    "provider_title": HUANGGUO_TITLE,
+                    "items": items,
+                    "error": None,
+                }
+        except Exception as exc:
+            last_err = exc
+    return {
+        "provider_id": HUANGGUO_ID,
+        "provider_title": HUANGGUO_TITLE,
+        "items": [],
+        "error": str(last_err)[:180] if last_err else None,
+    }
+
+
+async def huangguo_resolve_stream(
+    base_url: str,
+    item_id: str,
+    episode_index: int = 1,
+) -> dict[str, Any]:
+    """调用 Happy Capy 后端 /api/v1/huangguo/playback 获取指定集数的播放地址与请求头。"""
+    params: dict[str, str] = {"detail_id": str(item_id)}
+    if episode_index > 1:
+        params["ep"] = str(episode_index)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(20.0), trust_env=False) as client:
+        resp = await client.get(
+            f"{base_url}/api/v1/huangguo/playback",
+            params=params,
+        )
+        if resp.status_code in (404, 410, 502):
+            raise FileNotFoundError(f"第 {episode_index} 集不存在 (HTTP {resp.status_code})")
+        resp.raise_for_status()
+        data = resp.json()
+    if not data.get("ok") or not data.get("url"):
+        raise FileNotFoundError(f"第 {episode_index} 集无播放地址: {data.get('error') or ''}")
+    headers = dict(data.get("headers") or {})
+    if data.get("referer") and "Referer" not in headers and "referer" not in headers:
+        headers["Referer"] = str(data["referer"])
+    return {
+        "url": str(data["url"]),
+        "resolve_url": "",
+        "headers": headers,
+        "title": str(data.get("title") or item_id),
+        "episode_title": f"第{episode_index}集",
+        "episode_number": episode_index,
+        "episode_count": 1,
+    }

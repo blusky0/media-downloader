@@ -1,0 +1,511 @@
+"""B站 / YouTube 专线追更下载引擎（基于 yt-dlp + ffmpeg + CookieCloud）。"""
+from __future__ import annotations
+
+import os
+import random
+import re
+import signal
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+
+from app.core.config import (
+    BILI_DOWNLOAD_DIR,
+    VIDEO_SUBS_CONFIG_DIR,
+    YT_DOWNLOAD_DIR,
+    load_global_settings,
+)
+from app.core.cookiecloud import (
+    NETSCAPE_TARGET_SPECS,
+    auto_sync_target,
+    check_netscape_cookie_file,
+    write_netscape_cookie_file,
+)
+from app.core.media_meta import (
+    append_engine_log,
+    get_dir_storage_stats,
+    load_json_state,
+    now_str,
+    save_json_state,
+    write_video_nfo,
+)
+
+QUEUE_FILE = VIDEO_SUBS_CONFIG_DIR / "queue_state.json"
+SUBS_FILE = VIDEO_SUBS_CONFIG_DIR / "subscriptions.json"
+LOG_FILE = VIDEO_SUBS_CONFIG_DIR / "video_subs.log"
+
+BILI_COOKIE_FILE: Path = NETSCAPE_TARGET_SPECS["bilibili"]["cookie_file"]
+YT_COOKIE_FILE: Path = NETSCAPE_TARGET_SPECS["youtube"]["cookie_file"]
+BILI_ARCHIVE_FILE = VIDEO_SUBS_CONFIG_DIR / "bili-archive.txt"
+YT_ARCHIVE_FILE = VIDEO_SUBS_CONFIG_DIR / "yt-archive.txt"
+
+SYNC_MIN_SEC = 22 * 3600
+SYNC_MAX_SEC = 27 * 3600
+BETWEEN_JOBS_MIN_SEC = 6
+BETWEEN_JOBS_MAX_SEC = 15
+
+STATE_LOCK = threading.RLock()
+LOG_LOCK = threading.Lock()
+WAKEUP_EVENT = threading.Event()
+
+ACTIVE_PROC_LOCK = threading.Lock()
+ACTIVE_PROC: Optional[subprocess.Popen[str]] = None
+ACTIVE_ABORTED = False
+_STARTED = False
+
+QUEUE_STATE: Dict[str, Any] = {"current": None, "pending": [], "history": []}
+SUBS_STATE: Dict[str, Any] = {"last_sync_at": None, "next_sync_at": 0.0, "items": []}
+
+URL_RE = re.compile(r"https?://[^\s<>\"'\]）)】，,]+", re.IGNORECASE)
+PCT_RE = re.compile(r"(\d{1,3}(?:\.\d+)?)%")
+
+
+def append_log(level: str, msg: str) -> None:
+    append_engine_log(LOG_FILE, LOG_LOCK, level, msg)
+
+
+def _save_queue() -> None:
+    save_json_state(QUEUE_FILE, QUEUE_STATE)
+
+
+def _save_subs() -> None:
+    save_json_state(SUBS_FILE, SUBS_STATE)
+
+
+def _resolve_b23(url: str) -> str:
+    if "b23.tv" not in url.lower():
+        return url
+    try:
+        with httpx.Client(timeout=12.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
+            resp = client.get(url)
+            final_u = str(resp.url)
+            if "bilibili.com" in final_u:
+                return final_u.split("#", 1)[0]
+    except Exception:
+        pass
+    return url
+
+
+def extract_urls(raw_text: str) -> List[str]:
+    out: List[str] = []
+    seen = set()
+    for line in re.split(r"[\r\n]+", raw_text or ""):
+        s = line.strip()
+        if not s:
+            continue
+        found = URL_RE.findall(s)
+        for u in found:
+            low = u.lower()
+            if any(h in low for h in ("bilibili.com", "b23.tv", "youtube.com", "youtu.be")):
+                if u not in seen:
+                    seen.add(u)
+                    out.append(u)
+    return out
+
+
+def classify_target(url: str) -> Tuple[str, str, str, str]:
+    """返回 (platform, kind, norm_url, label)。"""
+    resolved = _resolve_b23(url.strip())
+    parsed = urlparse(resolved)
+    host = parsed.netloc.lower()
+    path = parsed.path.rstrip("/")
+
+    if "bilibili.com" in host or "b23.tv" in host:
+        m_space = re.match(r"^/(\d+)", path)
+        if "space.bilibili.com" in host and m_space:
+            uid = m_space.group(1)
+            return "bilibili", "channel", f"https://space.bilibili.com/{uid}/upload/video", f"B站 UP主 #{uid}"
+        if "playlist" in path or "medialist" in path:
+            return "bilibili", "playlist", resolved, f"B站合集 {path[-16:]}"
+        m_bv = re.search(r"/(BV[0-9A-Za-z]+|av\d+)", path, re.IGNORECASE)
+        if m_bv:
+            vid = m_bv.group(1)
+            qs = parse_qs(parsed.query)
+            suffix = f"?p={qs['p'][0]}" if "p" in qs else ""
+            return "bilibili", "video", f"https://www.bilibili.com/video/{vid}{suffix}", f"B站 {vid}"
+        return "bilibili", "video", resolved, f"B站 {path.rsplit('/', 1)[-1] or '视频'}"
+
+    if "youtube.com" in host or "youtu.be" in host:
+        qs = parse_qs(parsed.query)
+        if "youtu.be" in host:
+            vid = path.lstrip("/")
+            return "youtube", "video", f"https://www.youtube.com/watch?v={vid}", f"YT #{vid}"
+        if path.startswith("/watch") and "v" in qs:
+            if "list" in qs and not qs["v"][0]:
+                return "youtube", "playlist", resolved, f"YT 列表 {qs['list'][0][:12]}"
+            return "youtube", "video", f"https://www.youtube.com/watch?v={qs['v'][0]}", f"YT #{qs['v'][0]}"
+        if path.startswith("/playlist") and "list" in qs:
+            return "youtube", "playlist", f"https://www.youtube.com/playlist?list={qs['list'][0]}", f"YT 列表 {qs['list'][0][:12]}"
+        if any(path.startswith(p) for p in ("/@", "/channel/", "/c/", "/user/")):
+            name = path.strip("/").split("/")[-1]
+            return "youtube", "channel", f"https://www.youtube.com{path}", f"YT 频道 {name}"
+        if path.startswith("/shorts/"):
+            vid = path.split("/shorts/", 1)[1].split("/", 1)[0]
+            return "youtube", "video", f"https://www.youtube.com/shorts/{vid}", f"YT Shorts #{vid}"
+        return "youtube", "video", resolved, f"YT {path or '视频'}"
+
+    raise ValueError(f"不支持的链接格式（仅支持 B站 / YouTube）: {url}")
+
+
+def check_cookie_status() -> Dict[str, Any]:
+    bili = check_netscape_cookie_file(BILI_COOKIE_FILE, NETSCAPE_TARGET_SPECS["bilibili"]["required_keys"])
+    yt = check_netscape_cookie_file(YT_COOKIE_FILE, NETSCAPE_TARGET_SPECS["youtube"]["required_keys"])
+    return {
+        "bilibili": bili,
+        "youtube": yt,
+        "ok": bool(bili["ok"] or yt["ok"]),
+        "message": f"B站: {'就绪' if bili['ok'] else '未配置'} | YT: {'就绪' if yt['ok'] else '未配置'}",
+    }
+
+
+def update_cookies_text(platform: str, content: str) -> Dict[str, Any]:
+    plat = platform.strip().lower()
+    if plat == "bilibili":
+        write_netscape_cookie_file(BILI_COOKIE_FILE, content)
+    elif plat == "youtube":
+        write_netscape_cookie_file(YT_COOKIE_FILE, content)
+    else:
+        raise ValueError("platform 必须为 bilibili 或 youtube")
+    append_log("INFO", f"已手动更新 {plat} Cookie 文件")
+    return check_cookie_status()
+
+
+def enqueue_inputs(
+    raw_text: str,
+    mode: str = "auto",
+    quality: str = "best",
+    subtitles: bool = True,
+    limit: int = 20,
+    use_proxy: Optional[bool] = None,
+    source: str = "manual",
+) -> Dict[str, Any]:
+    urls = extract_urls(raw_text)
+    if not urls:
+        return {"added": 0, "skipped": 0, "items": []}
+
+    added_items: List[Dict[str, Any]] = []
+    skipped = 0
+    lim = max(1, min(int(limit or 20), 500))
+    qual = quality if quality in {"best", "1080p", "720p"} else "best"
+    md = mode if mode in {"auto", "full"} else "auto"
+
+    with STATE_LOCK:
+        existing = {t["url"] for t in QUEUE_STATE["pending"]}
+        if QUEUE_STATE.get("current"):
+            existing.add(QUEUE_STATE["current"]["url"])
+        for raw_u in urls:
+            try:
+                plat, kind, norm_url, label = classify_target(raw_u)
+            except Exception:
+                skipped += 1
+                continue
+            if norm_url in existing:
+                skipped += 1
+                continue
+            proxy_flag = (plat == "youtube") if use_proxy is None else bool(use_proxy)
+            item = {
+                "id": uuid.uuid4().hex[:10],
+                "url": norm_url,
+                "orig_url": raw_u,
+                "platform": plat,
+                "kind": kind,
+                "label": label,
+                "mode": md,
+                "quality": qual,
+                "subtitles": bool(subtitles),
+                "limit": lim,
+                "use_proxy": proxy_flag,
+                "source": source,
+                "status": "pending",
+                "progress": 0.0,
+                "note": "排队等待中",
+                "added_at": now_str(),
+            }
+            QUEUE_STATE["pending"].append(item)
+            existing.add(norm_url)
+            added_items.append(item)
+        _save_queue()
+
+    if added_items:
+        append_log("INFO", f"已加入 B站/YouTube 队列 {len(added_items)} 项（来源: {source}）")
+        WAKEUP_EVENT.set()
+    return {"added": len(added_items), "skipped": skipped, "items": added_items}
+
+
+def _build_ytdlp_cmd(task: Dict[str, Any]) -> Tuple[List[str], Dict[str, str]]:
+    plat = task["platform"]
+    kind = task["kind"]
+    mode = task.get("mode", "auto")
+    quality = task.get("quality", "best")
+    subtitles = bool(task.get("subtitles", True))
+    limit = int(task.get("limit") or 20)
+    use_proxy = bool(task.get("use_proxy", plat == "youtube"))
+
+    settings = load_global_settings(include_secrets=True)
+    proxy_url = str(settings.get("proxy_url") or "").strip()
+
+    sub_root = BILI_DOWNLOAD_DIR if plat == "bilibili" else YT_DOWNLOAD_DIR
+    sub_root.mkdir(parents=True, exist_ok=True)
+    out_tpl = str(
+        sub_root
+        / "%(uploader,channel|未知作者).60B"
+        / "%(upload_date>%Y%m%d,release_date>%Y%m%d|00000000)s_%(title).80B [%(id)s].%(ext)s"
+    )
+
+    fmt_map = {
+        "best": "bv*+ba/b",
+        "1080p": "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b",
+        "720p": "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b",
+    }
+    cmd = [
+        "yt-dlp",
+        "--newline",
+        "--progress",
+        "--ignore-errors",
+        "--no-overwrites",
+        "--merge-output-format",
+        "mp4",
+        "-f",
+        fmt_map.get(quality, fmt_map["best"]),
+        "--write-thumbnail",
+        "--convert-thumbnails",
+        "jpg",
+        "--print",
+        "after_move:AFTER_MOVE\t%(filepath)s\t%(uploader,channel|)s\t%(title|)s\t%(upload_date|)s\t%(webpage_url|)s",
+        "-o",
+        out_tpl,
+    ]
+
+    if subtitles:
+        cmd.extend(["--write-subs", "--write-auto-subs", "--sub-langs", "zh.*,zh-Hans,zh-Hant,en.*", "--convert-subs", "srt", "--embed-subs"])
+
+    cookie_file = BILI_COOKIE_FILE if plat == "bilibili" else YT_COOKIE_FILE
+    if cookie_file.exists():
+        cmd.extend(["--cookies", str(cookie_file)])
+
+    archive_file = BILI_ARCHIVE_FILE if plat == "bilibili" else YT_ARCHIVE_FILE
+    cmd.extend(["--download-archive", str(archive_file)])
+
+    if kind in {"channel", "playlist"} and mode != "full":
+        cmd.extend(["--playlist-end", str(limit)])
+    elif kind == "video":
+        cmd.append("--no-playlist")
+
+    env = os.environ.copy()
+    if use_proxy and proxy_url:
+        cmd.extend(["--proxy", proxy_url])
+    else:
+        for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+            env.pop(k, None)
+
+    cmd.append(task["url"])
+    return cmd, env
+
+
+def _run_task(task: Dict[str, Any]) -> Tuple[int, int, str]:
+    global ACTIVE_PROC, ACTIVE_ABORTED
+    ACTIVE_ABORTED = False
+    cmd, env = _build_ytdlp_cmd(task)
+    append_log("INFO", f"执行任务 [{task['label']}] -> {' '.join(cmd[:8])} ... {task['url']}")
+
+    downloaded_cnt = 0
+    note = ""
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        env=env,
+    )
+    with ACTIVE_PROC_LOCK:
+        ACTIVE_PROC = proc
+
+    assert proc.stdout is not None
+    for raw_line in proc.stdout:
+        line = raw_line.rstrip("\r\n")
+        if not line:
+            continue
+        if line.startswith("AFTER_MOVE\t"):
+            parts = line.split("\t")
+            if len(parts) >= 2:
+                fpath = Path(parts[1].strip())
+                creator = parts[2].strip() if len(parts) > 2 else ""
+                title = parts[3].strip() if len(parts) > 3 else fpath.stem
+                aired = parts[4].strip() if len(parts) > 4 else ""
+                page_url = parts[5].strip() if len(parts) > 5 else task["url"]
+                downloaded_cnt += 1
+                write_video_nfo(
+                    fpath,
+                    title=title,
+                    creator=creator,
+                    aired=aired,
+                    platform="B站" if task["platform"] == "bilibili" else "YouTube",
+                    source_url=page_url,
+                )
+                append_log("INFO", f"已落盘: {fpath.name}")
+            continue
+
+        if "[download]" in line and "%" in line:
+            m = PCT_RE.search(line)
+            if m:
+                pct = float(m.group(1))
+                with STATE_LOCK:
+                    if QUEUE_STATE.get("current") and QUEUE_STATE["current"]["id"] == task["id"]:
+                        QUEUE_STATE["current"]["progress"] = pct
+                        QUEUE_STATE["current"]["note"] = line[-60:]
+            continue
+
+        append_log("TASK", line)
+        if "Sign in" in line or "412" in line or "403" in line or "风控" in line:
+            note = "可能触发风控或需更新 Cookie"
+
+    rc = proc.wait()
+    with ACTIVE_PROC_LOCK:
+        ACTIVE_PROC = None
+    if ACTIVE_ABORTED:
+        return -1, downloaded_cnt, "已被用户手动中止"
+    return rc, downloaded_cnt, note
+
+
+def trigger_subscriptions_sync(reason: str = "定时追更") -> int:
+    with STATE_LOCK:
+        enabled = [s for s in SUBS_STATE["items"] if s.get("enabled", True)]
+        SUBS_STATE["last_sync_at"] = now_str()
+        SUBS_STATE["next_sync_at"] = time.time() + random.uniform(SYNC_MIN_SEC, SYNC_MAX_SEC)
+        _save_subs()
+    if not enabled:
+        return 0
+    ok_cc, msg_cc = auto_sync_target("video_subs")
+    if ok_cc or "失败" in msg_cc:
+        append_log("INFO" if ok_cc else "WARN", f"[{reason}] CookieCloud 预同步: {msg_cc}")
+    total_added = 0
+    for s in enabled:
+        res = enqueue_inputs(
+            s["url"],
+            mode="auto",
+            quality=s.get("quality", "best"),
+            subtitles=s.get("subtitles", True),
+            limit=int(s.get("limit") or 20),
+            use_proxy=s.get("use_proxy"),
+            source=reason,
+        )
+        total_added += int(res.get("added") or 0)
+    append_log("INFO", f"[{reason}] 已入队 {total_added} 个订阅源")
+    return total_added
+
+
+def _worker_loop() -> None:
+    append_log("INFO", "B站 / YouTube 串行追更调度器已启动")
+    while True:
+        task: Optional[Dict[str, Any]] = None
+        with STATE_LOCK:
+            if QUEUE_STATE["pending"]:
+                task = QUEUE_STATE["pending"].pop(0)
+                task["status"] = "downloading"
+                task["started_at"] = now_str()
+                QUEUE_STATE["current"] = task
+                _save_queue()
+
+        if task is None:
+            with STATE_LOCK:
+                next_at = float(SUBS_STATE.get("next_sync_at") or (time.time() + SYNC_MIN_SEC))
+                has_subs = any(s.get("enabled", True) for s in SUBS_STATE["items"])
+            if has_subs and time.time() >= next_at:
+                trigger_subscriptions_sync("定时随机追更")
+                continue
+            wait_sec = min(60.0, max(2.0, next_at - time.time())) if has_subs else 30.0
+            WAKEUP_EVENT.wait(timeout=wait_sec)
+            WAKEUP_EVENT.clear()
+            continue
+
+        started_ts = time.time()
+        try:
+            rc, dl_cnt, note = _run_task(task)
+            elapsed = int(time.time() - started_ts)
+            status = "done" if rc == 0 else ("aborted" if rc == -1 else "failed")
+            final_note = note or (f"完成（新增 {dl_cnt} 部，耗时 {elapsed}s）" if rc == 0 else f"退出码 {rc}")
+            with STATE_LOCK:
+                finished = dict(
+                    task,
+                    finished_at=now_str(),
+                    elapsed_sec=elapsed,
+                    files_downloaded=dl_cnt,
+                    exit_code=rc,
+                    status=status,
+                    progress=100.0 if rc == 0 else float(task.get("progress") or 0),
+                    note=final_note,
+                )
+                QUEUE_STATE["history"].insert(0, finished)
+                QUEUE_STATE["history"] = QUEUE_STATE["history"][:80]
+                QUEUE_STATE["current"] = None
+                _save_queue()
+                has_more = len(QUEUE_STATE["pending"]) > 0
+            append_log("INFO" if status == "done" else "WARN", f"任务结束 [{task['label']}] -> {final_note}")
+            if has_more:
+                time.sleep(random.uniform(BETWEEN_JOBS_MIN_SEC, BETWEEN_JOBS_MAX_SEC))
+        except Exception as exc:
+            append_log("ERROR", f"任务异常 [{task['label']}]: {exc}")
+            with STATE_LOCK:
+                finished = dict(task, finished_at=now_str(), status="failed", exit_code=1, note=str(exc))
+                QUEUE_STATE["history"].insert(0, finished)
+                QUEUE_STATE["history"] = QUEUE_STATE["history"][:80]
+                QUEUE_STATE["current"] = None
+                _save_queue()
+
+
+def cancel_task(tid: str) -> Dict[str, Any]:
+    global ACTIVE_ABORTED
+    with STATE_LOCK:
+        for i, item in enumerate(QUEUE_STATE["pending"]):
+            if item["id"] == tid:
+                QUEUE_STATE["pending"].pop(i)
+                _save_queue()
+                return {"success": True, "message": "已移出队列"}
+        if QUEUE_STATE.get("current") and QUEUE_STATE["current"]["id"] == tid:
+            with ACTIVE_PROC_LOCK:
+                if ACTIVE_PROC is not None:
+                    ACTIVE_ABORTED = True
+                    ACTIVE_PROC.send_signal(signal.SIGTERM)
+                    return {"success": True, "message": "已发送中止信号"}
+    return {"success": False, "error": "未找到对应任务"}
+
+
+def get_storage_stats() -> Dict[str, Any]:
+    s1 = get_dir_storage_stats(BILI_DOWNLOAD_DIR)
+    s2 = get_dir_storage_stats(YT_DOWNLOAD_DIR)
+    total_bytes = int(s1["total_bytes"]) + int(s2["total_bytes"])
+    gb = total_bytes / (1024**3)
+    return {
+        "file_count": int(s1["file_count"]) + int(s2["file_count"]),
+        "total_bytes": total_bytes,
+        "size_text": f"{gb:.2f} GB" if gb >= 1 else f"{total_bytes / (1024**2):.1f} MB",
+    }
+
+
+def start_engine() -> None:
+    global _STARTED, QUEUE_STATE, SUBS_STATE
+    if _STARTED:
+        return
+    _STARTED = True
+    VIDEO_SUBS_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    BILI_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    YT_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    QUEUE_STATE = load_json_state(QUEUE_FILE, {"current": None, "pending": [], "history": []})
+    if QUEUE_STATE.get("current"):
+        QUEUE_STATE["pending"].insert(0, QUEUE_STATE["current"])
+        QUEUE_STATE["current"] = None
+    _save_queue()
+    SUBS_STATE = load_json_state(SUBS_FILE, {"last_sync_at": None, "next_sync_at": 0.0, "items": []})
+    if not SUBS_STATE.get("next_sync_at"):
+        SUBS_STATE["next_sync_at"] = time.time() + random.uniform(SYNC_MIN_SEC, SYNC_MAX_SEC)
+        _save_subs()
+    threading.Thread(target=_worker_loop, daemon=True, name="video-subs-worker").start()
