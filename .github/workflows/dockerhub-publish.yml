@@ -12,6 +12,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Normalize lowercase Docker Hub repository name
+        id: repo
+        env:
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          if [ -z "$DH_USER" ]; then
+            echo "DOCKERHUB_USERNAME secret is missing!" >&2
+            exit 1
+          fi
+          echo "name=$(echo "$DH_USER" | tr '[:upper:]' '[:lower:]')/media-downloader" >> "$GITHUB_OUTPUT"
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
@@ -28,7 +39,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ secrets.DOCKERHUB_USERNAME }}/media-downloader
+          images: ${{ steps.repo.outputs.name }}
           tags: |
             type=raw,value=latest
             type=sha,format=short

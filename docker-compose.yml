@@ -1,8 +1,6 @@
 services:
   media-downloader:
-    # 若直接从 Docker Hub 拉取现成镜像，请把下面的 image 替换为发布后的用户名/media-downloader:latest
-    image: media-downloader:latest
-    build: .
+    image: sdql213/media-downloader:latest
     container_name: media-downloader
     restart: always
     ports:

@@ -19,6 +19,8 @@
 
 ## 快速开始（Docker Compose）
 
+支持 `linux/amd64`（x86_64 群晖/PC）与 `linux/arm64`（ARM NAS/树莓派/Mac）双架构，镜像托管于 Docker Hub：**`sdql213/media-downloader:latest`**。
+
 ### 1. 准备目录并启动
 ```bash
 mkdir -p media-downloader && cd media-downloader
