@@ -134,6 +134,159 @@ def save_subs_state() -> None:
     atomic_write_json(SUBS_FILE, SUBS_STATE)
 
 
+def _default_gdl_config() -> Dict[str, Any]:
+    return {
+        "extractor": {
+            "base-directory": f"{DOWNLOAD_DIR.as_posix().rstrip('/')}/",
+            "skip": True,
+            "user-agent": "auto",
+            "proxy": None,
+            "proxy-env": True,
+            "retries": 5,
+            "timeout": 30.0,
+            "verify": True,
+            "download": True,
+            "fallback": True,
+            "archive": None,
+            "cookies": None,
+            "cookies-update": True,
+            "path-restrict": "auto",
+            "path-replace": "_",
+            "path-remove": "\\u0000-\\u001f\\u007f",
+            "path-strip": "auto",
+            "path-extended": True,
+            "sleep": "1.5-3.0",
+            "sleep-request": "2.5-5.0",
+            "sleep-extractor": "3.0-6.0",
+            "sleep-429": 300.0,
+            "extension-map": {
+                "jpeg": "jpg",
+                "jpe": "jpg",
+                "jfif": "jpg",
+                "jif": "jpg",
+                "jfi": "jpg",
+            },
+            "twitter": {
+                "cookies": str(COOKIES_FILE),
+                "archive": str(CONFIG_DIR / "twitter-archive.sqlite3"),
+                "ads": False,
+                "cards": False,
+                "csrf": "cookies",
+                "cursor": True,
+                "expand": False,
+                "include": ["timeline"],
+                "locked": "abort",
+                "logout": True,
+                "pinned": False,
+                "quoted": False,
+                "ratelimit": "wait",
+                "relogin": True,
+                "replies": True,
+                "retweets": False,
+                "size": ["orig", "4096x4096", "large", "medium", "small"],
+                "text-tweets": False,
+                "tweet-endpoint": "auto",
+                "transform": True,
+                "twitpic": False,
+                "unavailable": False,
+                "unique": True,
+                "users": "user",
+                "videos": True,
+                "sleep-request": "3.0-6.0",
+                "sleep-extractor": "4.0-8.0",
+                "sleep-429": 300.0,
+                "timeline": {"strategy": "all", "search-threshold": 0},
+                "tweet": {"conversations": False},
+                "image-filter": "extension in ('mp4', 'm4v', 'mkv', 'webm', 'mov', 'ts')",
+                "directory": ["{user[name]}"],
+                "filename": {
+                    "content": "{content[:45]!t}_{date:%Y%m%d}_{tweet_id}_{num}.{extension}",
+                    "": "{date:%Y%m%d}_{tweet_id}_{num}.{extension}",
+                },
+                "postprocessors": [],
+                "sleep": "2.0-4.0",
+            },
+        },
+        "downloader": {
+            "mtime": True,
+            "part": True,
+            "progress": 3.0,
+            "retries": 5,
+            "timeout": 30.0,
+            "verify": True,
+            "http": {
+                "adjust-extensions": True,
+                "chunk-size": 32768,
+                "enabled": True,
+                "retry-codes": [404, 429, 430],
+                "validate": True,
+            },
+            "ytdl": {
+                "enabled": True,
+                "forward-cookies": True,
+                "logging": True,
+                "module": "yt_dlp",
+            },
+        },
+        "output": {
+            "mode": "auto",
+            "progress": True,
+            "shorten": True,
+            "skip": True,
+            "log": "[{name}] {message}",
+            "logfile": str(CONFIG_DIR / "gallery-dl.log"),
+        },
+    }
+
+
+def ensure_gdl_config() -> None:
+    """确保 gallery-dl.conf 存在，并自动修正旧版硬编码路径。"""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    if not GDL_CONF_FILE.exists():
+        atomic_write_json(GDL_CONF_FILE, _default_gdl_config())
+        append_log("INFO", f"已生成默认 gallery-dl 配置: {GDL_CONF_FILE}")
+        return
+    try:
+        data = json.loads(GDL_CONF_FILE.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return
+    except Exception as e:
+        append_log("WARN", f"读取 gallery-dl.conf 失败（跳过自动迁移）: {e}")
+        return
+
+    changed = False
+    ext = data.setdefault("extractor", {})
+    if isinstance(ext, dict):
+        base_dir = str(ext.get("base-directory") or "")
+        target_base = f"{DOWNLOAD_DIR.as_posix().rstrip('/')}/"
+        if base_dir in {"", "/gallery-dl", "/gallery-dl/"}:
+            ext["base-directory"] = target_base
+            changed = True
+        tw = ext.setdefault("twitter", {})
+        if isinstance(tw, dict):
+            if str(tw.get("cookies") or "") in {"", "/config/x-cookies.txt"}:
+                tw["cookies"] = str(COOKIES_FILE)
+                changed = True
+            if str(tw.get("archive") or "") in {"", "/config/twitter-archive.sqlite3"}:
+                tw["archive"] = str(CONFIG_DIR / "twitter-archive.sqlite3")
+                changed = True
+    out = data.setdefault("output", {})
+    if isinstance(out, dict):
+        if str(out.get("logfile") or "") in {"", "/config/gallery-dl.log"}:
+            out["logfile"] = str(CONFIG_DIR / "gallery-dl.log")
+            changed = True
+
+    if changed:
+        bak_path = GDL_CONF_FILE.with_suffix(".conf.bak")
+        if not bak_path.exists():
+            try:
+                bak_path.write_text(GDL_CONF_FILE.read_text(encoding="utf-8"), encoding="utf-8")
+            except Exception:
+                pass
+        atomic_write_json(GDL_CONF_FILE, data)
+        append_log("INFO", "已自动修正 gallery-dl.conf 中的旧版 Cookie/档案/下载目录路径")
+
+
 def normalize_url(raw: str) -> str:
     u = raw.strip()
     if not u:
@@ -218,9 +371,21 @@ def expand_x_members(url: str) -> List[Dict[str, str]]:
     else:
         return []
 
+    ensure_gdl_config()
+    if not check_cookie_status().get("ok"):
+        from app.core.cookiecloud import auto_sync_target
+
+        ok_cc, msg_cc = auto_sync_target("gallery_dl")
+        if ok_cc:
+            append_log("INFO", f"[自动补齐Cookie] {msg_cc}")
     gcfg.clear()
     if GDL_CONF_FILE.exists():
         gcfg.load([str(GDL_CONF_FILE)])
+    proxy_url = str(load_global_settings().get("proxy_url") or "").strip()
+    if proxy_url:
+        gcfg.set(("extractor",), "proxy", proxy_url)
+    if COOKIES_FILE.exists():
+        gcfg.set(("extractor", "twitter"), "cookies", str(COOKIES_FILE))
 
     ext = gex.find(target)
     if ext is None:
@@ -314,7 +479,16 @@ def _run_subprocess_task(task: Dict[str, Any]) -> Tuple[int, int, str]:
             cmd.extend(["--cookies", str(COOKIES_FILE)])
         cmd.append(url)
     else:
+        ensure_gdl_config()
+        if not check_cookie_status().get("ok"):
+            from app.core.cookiecloud import auto_sync_target
+
+            ok_cc, msg_cc = auto_sync_target("gallery_dl")
+            if ok_cc:
+                append_log("INFO", f"[自动补齐Cookie] {msg_cc}")
         cmd = ["gallery-dl", "-c", str(GDL_CONF_FILE)] if GDL_CONF_FILE.exists() else ["gallery-dl", "-d", str(DOWNLOAD_DIR)]
+        if COOKIES_FILE.exists():
+            cmd.extend(["--cookies", str(COOKIES_FILE)])
         if mode == "auto" and kind == "user" and creator_key:
             with STATE_LOCK:
                 is_init = creator_key in QUEUE_STATE["initialized_creators"]
@@ -526,6 +700,7 @@ def start_engine() -> None:
     _STARTED = True
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    ensure_gdl_config()
     QUEUE_STATE = _load_queue_state()
     SUBS_STATE = _load_subs_state()
     # 兼容原 gallery-dl.conf 中硬编码的 /gallery-dl 路径
