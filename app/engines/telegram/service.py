@@ -27,11 +27,14 @@ from app.core.config import (
 )
 from app.core.media_meta import (
     append_engine_log,
+    consolidate_same_title,
+    format_date_ymd,
     get_dir_storage_stats,
     load_json_state,
     now_str,
     sanitize_name,
     save_json_state,
+    unique_dest_path,
     write_video_nfo,
 )
 
@@ -39,7 +42,12 @@ SESSION_BASE = TG_CONFIG_DIR / "tg_user"
 QUEUE_FILE = TG_CONFIG_DIR / "queue_state.json"
 SUBS_FILE = TG_CONFIG_DIR / "subscriptions.json"
 AUTH_META_FILE = TG_CONFIG_DIR / "auth_meta.json"
+ARCHIVED_IDS_FILE = TG_CONFIG_DIR / "archived_msg_ids.json"
 LOG_FILE = TG_CONFIG_DIR / "telegram.log"
+_GENERIC_TG_NAME_RE = re.compile(
+    r"^(?:photo|video|img|image|file|doc|document|media|clip|animation|sticker|IMG|VID|DSC|PXL|Screenshot)[_-]?\d*$|^video\d+$|^\d+$",
+    re.IGNORECASE,
+)
 
 SYNC_MIN_SEC = 12 * 3600
 SYNC_MAX_SEC = 18 * 3600
@@ -470,8 +478,11 @@ async def _run_archive_task(task: Dict[str, Any]) -> Tuple[bool, str, int]:
         kwargs["reverse"] = True
 
     processed = 0
+    archived_ids: Dict[str, str] = load_json_state(ARCHIVED_IDS_FILE, {})
+    chat_key_prefix = str(getattr(entity, "id", chat_title))
     async for msg in client.iter_messages(entity, **kwargs):
         if _ABORT_CURRENT:
+            save_json_state(ARCHIVED_IDS_FILE, archived_ids)
             return False, "已被用户手动中止", max_id_seen
         if msg.id > max_id_seen:
             max_id_seen = msg.id
@@ -479,28 +490,42 @@ async def _run_archive_task(task: Dict[str, Any]) -> Tuple[bool, str, int]:
         if not matched:
             continue
 
-        date_tag = msg.date.strftime("%Y%m%d") if getattr(msg, "date", None) else "00000000"
-        safe_fn = sanitize_name(Path(raw_fname).stem, max_len=60) + (Path(raw_fname).suffix or "")
-        dest = chat_dir / f"{date_tag}_{msg.id}_{safe_fn}"
-        if dest.exists() and dest.stat().st_size > 0:
+        msg_key = f"{chat_key_prefix}:{msg.id}"
+        prev_saved = archived_ids.get(msg_key)
+        if prev_saved and Path(prev_saved).exists() and Path(prev_saved).stat().st_size > 0:
             skip_cnt += 1
             continue
 
+        date_tag = msg.date.strftime("%Y-%m-%d") if getattr(msg, "date", None) else format_date_ymd()
+        raw_path = Path(raw_fname)
+        raw_stem = raw_path.stem.strip()
+        ext = raw_path.suffix or (".mp4" if mkind == "video" else (".jpg" if mkind == "photo" else ""))
+        if not raw_stem or _GENERIC_TG_NAME_RE.match(raw_stem):
+            txt_raw = re.sub(r"https?://\S+", "", getattr(msg, "text", "") or "").strip()
+            first_line = txt_raw.splitlines()[0].strip() if txt_raw else ""
+            stem = sanitize_name(first_line, max_len=45, fallback=date_tag)
+        else:
+            stem = sanitize_name(raw_stem, max_len=65, fallback=date_tag)
+
+        dest = unique_dest_path(chat_dir, stem, ext, fallback_date=date_tag)
         tmp = dest.with_name(dest.name + ".part")
         try:
             await client.download_media(msg, file=str(tmp))
             if tmp.exists():
                 tmp.replace(dest)
                 dl_cnt += 1
+                archived_ids[msg_key] = str(dest)
                 if mkind == "video":
                     write_video_nfo(
                         dest,
-                        title=Path(raw_fname).stem or f"TG #{msg.id}",
+                        title=stem,
                         creator=chat_title,
                         plot=getattr(msg, "text", "") or "",
                         aired=date_tag,
                         platform="Telegram",
                     )
+                dest = consolidate_same_title(chat_dir, stem, track_file=dest) or dest
+                archived_ids[msg_key] = str(dest)
                 append_log("INFO", f"已归档: {chat_title}/{dest.name}")
         except FloodWaitError as fw:
             wait_s = min(int(getattr(fw, "seconds", 10)) + 2, 120)
@@ -520,6 +545,7 @@ async def _run_archive_task(task: Dict[str, Any]) -> Tuple[bool, str, int]:
                 QUEUE_STATE["current"]["note"] = f"已处理 {processed} · 新下 {dl_cnt} · 跳过 {skip_cnt}"
         await asyncio.sleep(random.uniform(1.0, 2.2))
 
+    save_json_state(ARCHIVED_IDS_FILE, archived_ids)
     # 若来自订阅源，更新断点 min_id
     with STATE_LOCK:
         for s in SUBS_STATE["items"]:

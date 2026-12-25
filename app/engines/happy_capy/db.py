@@ -5,6 +5,7 @@ import json
 import sqlite3
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from .config import DB_PATH, ensure_dirs
@@ -279,6 +280,26 @@ def mark_downloaded(
             conn.close()
 
 
+def get_downloaded_record(provider_id: str, item_id: str) -> dict[str, Any] | None:
+    """查询单条已下载记录，并校验本地文件是否真实有效存在。"""
+    with _LOCK:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM downloaded_items WHERE provider_id = ? AND item_id = ?",
+                (str(provider_id), str(item_id)),
+            ).fetchone()
+            if not row:
+                return None
+            rec = dict(row)
+        finally:
+            conn.close()
+    fp = Path(str(rec.get("file_path") or ""))
+    if fp and fp.exists():
+        return rec
+    return None
+
+
 def enqueue_task(item: dict[str, Any]) -> tuple[int | None, str]:
     """将资源加入下载队列。返回 (task_id, reason)。"""
     provider_id = str(item["provider_id"])
@@ -286,16 +307,14 @@ def enqueue_task(item: dict[str, Any]) -> tuple[int | None, str]:
     episode_index = int(item.get("episode_index", 1) or 1)
     now = int(time.time())
 
+    # 仅在同组件+同ID且本地文件确认仍存在时才跳过（严谨防误跳）
+    done_rec = get_downloaded_record(provider_id, item_id)
+    if done_rec and not item.get("force"):
+        return None, "already_downloaded"
+
     with _LOCK:
         conn = _connect()
         try:
-            # 按 组件+资源ID 去重
-            done = conn.execute(
-                "SELECT 1 FROM downloaded_items WHERE provider_id = ? AND item_id = ?",
-                (provider_id, item_id),
-            ).fetchone()
-            if done and not item.get("force"):
-                return None, "already_downloaded"
 
             existing = conn.execute(
                 "SELECT id, status FROM tasks WHERE provider_id = ? AND item_id = ? AND episode_index = ?",

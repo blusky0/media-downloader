@@ -22,6 +22,12 @@ from app.core.config import (
     TIKTOK_DOWNLOADER_URL,
     load_global_settings,
 )
+from app.core.media_meta import (
+    consolidate_same_title,
+    format_date_ymd,
+    unique_dest_path,
+    unique_dir_path,
+)
 
 CONFIG_DIR = DY_CONFIG_DIR
 DOWNLOAD_DIR = DY_DOWNLOAD_DIR
@@ -70,12 +76,12 @@ def now_str() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def sanitize_filename(name: str, max_len: int = 48) -> str:
+def sanitize_filename(name: str, max_len: int = 48, fallback: str = "untitled") -> str:
     cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", (name or "").strip())
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
     if len(cleaned) > max_len:
         cleaned = cleaned[:max_len].rstrip(" .")
-    return cleaned or "untitled"
+    return cleaned or fallback
 
 
 def append_log(level: str, msg: str) -> None:
@@ -205,14 +211,22 @@ def check_cookie_status() -> Dict[str, Any]:
 
 def _sync_cookie_to_backend(dy_cookie: Optional[str] = None, tt_cookie: Optional[str] = None) -> None:
     payload: Dict[str, Any] = {}
-    if dy_cookie is not None:
-        payload["cookie"] = dy_cookie
-    if tt_cookie is not None:
-        payload["cookie_tiktok"] = tt_cookie
+    if dy_cookie and len(dy_cookie.strip()) >= 20:
+        payload["cookie"] = dy_cookie.strip()
+    if tt_cookie and "msToken=" in tt_cookie and len(tt_cookie.strip()) >= 40:
+        payload["cookie_tiktok"] = tt_cookie.strip()
+        from app.core.config import load_global_settings
+
+        proxy_url = str(load_global_settings().get("proxy_url") or "").strip()
+        if proxy_url:
+            payload["proxy_tiktok"] = proxy_url
     if not payload:
         return
+    # TikTokDownloader /settings 端点若缺少 browser_info 字段会将其设为 None 并触发 .pop() 500 异常
+    payload["browser_info"] = {}
+    payload["browser_info_tiktok"] = {}
     try:
-        with httpx.Client(timeout=15) as cli:
+        with httpx.Client(timeout=20) as cli:
             r = cli.post(f"{TIKTOK_DOWNLOADER_URL.rstrip('/')}/settings", json=payload)
             r.raise_for_status()
         append_log("INFO", "已同步 Cookie 至 TikTokDownloader 后端")
@@ -492,13 +506,7 @@ def _normalize_downloads_field(downloads: Any) -> List[str]:
 
 
 def _format_create_date(ct_raw: Any) -> str:
-    s = str(ct_raw or "").strip()
-    if not s:
-        return datetime.now().strftime("%Y%m%d")
-    digits = re.sub(r"\D+", "", s)
-    if len(digits) >= 8:
-        return digits[:8]
-    return datetime.now().strftime("%Y%m%d")
+    return format_date_ymd(str(ct_raw or ""))
 
 
 def _guess_ext(url: str, work_type: str, content_type: str = "") -> str:
@@ -601,22 +609,25 @@ def _save_work_items(
 
         work_type = str(item.get("type") or "视频")
         date_tag = _format_create_date(item.get("create_time"))
-        desc_part = sanitize_filename(str(item.get("desc") or ""), max_len=36)
+        desc_part = sanitize_filename(str(item.get("desc") or ""), max_len=45, fallback="")
         folder_name = author_name or "单条视频"
         target_dir = DOWNLOAD_DIR / folder_name
-        base_name = f"{date_tag}_{aweme_id}" + (f"_{desc_part}" if desc_part != "untitled" else "")
+        stem_base = date_tag if (not desc_part or desc_part == aweme_id or desc_part.isdigit()) else desc_part
 
         saved_path: Optional[Path] = None
         if len(dl_urls) == 1:
-            saved_path = _download_file(
+            raw_dl = _download_file(
                 dl_urls[0],
-                target_dir / base_name,
+                target_dir / f".tmp_{aweme_id}",
                 work_type=work_type,
                 referer=referer,
                 proxy_url=proxy_url,
             )
+            final_dest = unique_dest_path(target_dir, stem_base, raw_dl.suffix, fallback_date=date_tag)
+            raw_dl.replace(final_dest)
+            saved_path = consolidate_same_title(target_dir, stem_base, track_file=final_dest) or final_dest
         else:
-            album_dir = target_dir / base_name
+            album_dir = unique_dir_path(target_dir, stem_base, fallback_date=date_tag)
             for p_i, media_url in enumerate(dl_urls, start=1):
                 saved_path = _download_file(
                     media_url,

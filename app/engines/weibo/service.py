@@ -25,10 +25,15 @@ from app.core.cookiecloud import (
 )
 from app.core.media_meta import (
     append_engine_log,
+    consolidate_same_title,
+    format_date_ymd,
     get_dir_storage_stats,
     load_json_state,
+    move_with_sidecars,
     now_str,
+    sanitize_name,
     save_json_state,
+    unique_dest_path,
     write_video_nfo,
 )
 
@@ -79,7 +84,10 @@ def _ensure_gdl_config() -> None:
             "sleep-request": [1.5, 3.5],
             "weibo": {
                 "directory": ["{user[screen_name]|status[user][screen_name]|user[id]|weibo}"],
-                "filename": "{status[date]:%Y%m%d_|}{status[id]|pid|filename}_{num:>02}.{extension}",
+                "filename": {
+                    "status[text_raw]": "{status[text_raw][:35]!t}___WBID___{status[date]:%Y-%m-%d|}___{status[id]|pid}___{num:>02}.{extension}",
+                    "": "{status[date]:%Y-%m-%d|}___WBID___{status[date]:%Y-%m-%d|}___{status[id]|pid|filename}___{num:>02}.{extension}",
+                },
                 "retweets": False,
                 "videos": True,
                 "livephoto": True,
@@ -231,7 +239,7 @@ def _run_tv_video(task: Dict[str, Any]) -> Tuple[int, int, str]:
     global ACTIVE_PROC, ACTIVE_ABORTED
     if task.get("media_filter") == "image":
         return 0, 0, "筛选为仅图片，已跳过微博视频号链接"
-    out_tpl = str(WEIBO_DOWNLOAD_DIR / "%(uploader|微博视频).60B" / "%(upload_date>%Y%m%d|00000000)s_%(title).80B [%(id)s].%(ext)s")
+    out_tpl = str(WEIBO_DOWNLOAD_DIR / "%(uploader|微博视频).60B" / "%(title).80B__WBID__%(id)s.%(ext)s")
     cmd = [
         "yt-dlp", "--newline", "--no-overwrites", "--merge-output-format", "mp4",
         "--print", "after_move:AFTER_MOVE\t%(filepath)s\t%(uploader|)s\t%(title|)s\t%(upload_date|)s",
@@ -254,13 +262,22 @@ def _run_tv_video(task: Dict[str, Any]) -> Tuple[int, int, str]:
             continue
         if line.startswith("AFTER_MOVE\t"):
             parts = line.split("\t")
-            p = Path(parts[1].strip())
+            raw_p = Path(parts[1].strip())
             creator = parts[2].strip() if len(parts) > 2 else "微博视频"
-            title = parts[3].strip() if len(parts) > 3 else p.stem
+            title = parts[3].strip() if len(parts) > 3 else raw_p.stem
             aired = parts[4].strip() if len(parts) > 4 else ""
+            p = raw_p
+            if raw_p.exists():
+                clean_stem = raw_p.stem.split("__WBID__", 1)[0].strip() or title or format_date_ymd(aired)
+                dst = unique_dest_path(raw_p.parent, clean_stem, raw_p.suffix, fallback_date=format_date_ymd(aired))
+                p = move_with_sidecars(raw_p, dst)
             dl_cnt += 1
             write_video_nfo(p, title=title, creator=creator, aired=aired, platform="微博", source_url=task["url"])
-            append_log("INFO", f"已保存微博视频: {creator}/{p.name}")
+            cdir = consolidate_same_title(p.parent, p.stem)
+            if cdir:
+                append_log("INFO", f"已保存微博视频并归集: {creator}/{cdir.name}")
+            else:
+                append_log("INFO", f"已保存微博视频: {creator}/{p.name}")
             continue
         append_log("TASK", line)
     rc = proc.wait()
@@ -321,9 +338,22 @@ def _run_task(task: Dict[str, Any]) -> Tuple[int, int, str]:
         if not line.startswith("#") and line.strip().startswith("/") and Path(line.strip()).exists():
             p = Path(line.strip())
             if p.suffix.lower() in {".mp4", ".mov", ".m4v", ".flv", ".jpg", ".jpeg", ".png", ".gif", ".webp"}:
+                if "___WBID___" in p.stem:
+                    parts = p.stem.split("___WBID___")
+                    raw_txt = parts[0].strip()
+                    date_seg = parts[1].strip() if len(parts) > 1 else ""
+                    num_seg = parts[3].strip() if len(parts) > 3 else ""
+                    base_title = sanitize_name(raw_txt, max_len=38, fallback="")
+                    if not base_title or re.fullmatch(r"\d{4}-\d{2}-\d{2}", base_title):
+                        base_title = format_date_ymd(date_seg)
+                    is_vid = p.suffix.lower() in {".mp4", ".mov", ".m4v", ".flv"}
+                    stem_target = base_title if (is_vid and num_seg in {"", "01"}) else (f"{base_title}_{num_seg}" if num_seg else base_title)
+                    dst = unique_dest_path(p.parent, stem_target, p.suffix, fallback_date=format_date_ymd(date_seg))
+                    p = move_with_sidecars(p, dst)
                 dl_cnt += 1
                 if p.suffix.lower() in {".mp4", ".mov", ".m4v", ".flv"}:
                     write_video_nfo(p, title=p.stem, creator=p.parent.name, platform="微博", source_url=task["url"])
+                    consolidate_same_title(p.parent, p.stem)
         elif line.startswith("[") and any(w in line.lower() for w in ("403", "unauthorized", "login", "cookies")):
             note = "可能需要更新微博 Cookie（建议点 CookieCloud 同步）"
 
@@ -432,8 +462,7 @@ def start_engine() -> None:
     if _STARTED:
         return
     _STARTED = True
-    WEIBO_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    WEIBO_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    _ensure_gdl_config()
     QUEUE_STATE = load_json_state(QUEUE_FILE, {"current": None, "pending": [], "history": []})
     if QUEUE_STATE.get("current"):
         QUEUE_STATE["pending"].insert(0, QUEUE_STATE["current"])

@@ -69,7 +69,7 @@ const PERSIST_FIELD_IDS = [
   "genUrl", "genMode", "genSubdir", "genTitle", "genReferer", "genProxy", "genNoPlaylist",
   "uqEngine", "uqStatus",
 ];
-const PERSIST_DETAILS_IDS = ["hcSettingsDetails", "tgAuthDetails"];
+const PERSIST_DETAILS_IDS = ["cookieCloudDetails", "hcSettingsDetails", "tgAuthDetails"];
 
 function readSavedUiState() {
   try {
@@ -905,6 +905,17 @@ function bindEvents() {
   $("podClearPendingBtn").onclick = async () => { await api(`${POD_API}/queue/clear`, { method: "POST" }); podLoadState(); };
   $("podRefreshBtn").onclick = podLoadState;
   $("podClearLogsBtn").onclick = async () => { await api(`${POD_API}/logs/clear`, { method: "POST" }); podLoadState(); };
+  if ($("setPodcastOutputMode")) {
+    $("setPodcastOutputMode").onchange = async () => {
+      try {
+        const mode = $("setPodcastOutputMode").value;
+        const saved = await api("/api/settings", { method: "POST", body: JSON.stringify({ podcast_output_mode: mode }) });
+        state.settings = saved;
+        toast("有声书落盘目录已保存");
+        await podLoadState();
+      } catch (e) { toast(`保存失败: ${e.message}`, 4000); }
+    };
+  }
 
   // 微博
   $("wbAddBtn").onclick = async () => {

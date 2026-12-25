@@ -3,16 +3,23 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Media Downloader 统一媒体下载中心</title>
+  <meta name="theme-color" content="#0e1219" />
+  <title>MediaDownloader · 媒体下载中心</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20261225" />
   <link rel="stylesheet" href="/static/style.css?v=20261225" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="logo">MD</span>
+      <span class="logo" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="22" height="22" fill="none">
+          <path d="M32 14v24m0 0l-10-10m10 10l10-10" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M16 48h32" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" opacity="0.92" />
+        </svg>
+      </span>
       <div>
-        <h1>Media Downloader</h1>
-        <p id="topSub">插件化统一媒体下载中心</p>
+        <h1>MediaDownloader</h1>
+        <p id="topSub">统一媒体下载中心</p>
       </div>
     </div>
     <nav class="main-nav">
@@ -172,7 +179,14 @@
   <!-- Tab: 有声书 / 播客 -->
   <section id="tab-pod" class="page container">
     <div class="stat-grid">
-      <div class="stat-card"><span class="muted">落盘目标目录</span><strong id="podTargetDir">--</strong><span class="muted">直通 Audiobookshelf 扫库即听</span></div>
+      <div class="stat-card">
+        <span class="muted">落盘目标目录</span>
+        <strong id="podTargetDir">--</strong>
+        <select id="setPodcastOutputMode" style="margin-top:4px;padding:5px 8px;font-size:12px">
+          <option value="audiobooks">直通 Audiobookshelf（/audiobooks）</option>
+          <option value="downloads">归集目录（/downloads/MediaDownloader/有声书）</option>
+        </select>
+      </div>
       <div class="stat-card"><span class="muted">有声书库统计</span><strong id="podStorage">--</strong><span class="muted">自动附带封面与简介</span></div>
       <div class="stat-card"><span class="muted">播客订阅源</span><strong id="podSubCount">0</strong><span class="muted" id="podLastSync">上次追更: --</span></div>
       <div class="stat-card"><span class="muted">下次自动追更</span><strong id="podNextSync">--</strong><button id="podSyncNowBtn" class="btn btn-secondary btn-sm" style="margin-top:6px">立即同步</button></div>
@@ -596,34 +610,96 @@
 
   <!-- Tab 5: 全局设置 -->
   <section id="tab-settings" class="page container">
-    <div class="card">
-      <h3>全局设置（统一代理与各引擎参数）</h3>
-      <div class="form-grid" style="margin-top:10px">
-        <label style="grid-column:1 / -1">全局局域网代理地址（可选，如不需要代理可留空）
-          <input id="setProxyUrl" type="text" placeholder="例如 http://127.0.0.1:7890" />
-        </label>
-        <details id="hcSettingsDetails" style="grid-column:1 / -1;border:1px solid var(--border, #2a3140);border-radius:8px;padding:10px 12px">
-          <summary class="muted" style="cursor:pointer;user-select:none;font-weight:600">展开 Happy Capy 配置（订阅地址、并发与目录模板）</summary>
-          <div class="form-grid" style="margin-top:10px">
-            <label style="grid-column:1 / -1">Happy Capy 订阅地址 (widgets.json)
-              <input id="setHcWidgets" type="text" placeholder="例如 http://your-server:8789/widgets.json" />
+    <div class="settings-stack">
+      <!-- 分组 1：网络代理、通用落盘与媒体元数据 -->
+      <div class="card settings-card">
+        <div class="card-head">
+          <h3>网络代理与通用配置</h3>
+          <span class="muted">网络出口、投递鉴权与通用落盘</span>
+        </div>
+        <div class="form-grid">
+          <label>全局代理地址
+            <input id="setProxyUrl" type="text" placeholder="http://127.0.0.1:7890（留空直连）" />
+          </label>
+          <label>快捷投递密钥
+            <input id="setIngestToken" type="text" placeholder="留空免密（供 /api/ingest）" />
+          </label>
+          <label>通用并发数
+            <input id="setGenConc" type="number" min="1" max="6" />
+          </label>
+          <label>通用默认子目录
+            <input id="setGenSubdir" type="text" placeholder="通用" />
+          </label>
+        </div>
+        <div class="check-row">
+          <label class="check-label check-pill">
+            <input id="setEmbyNfo" type="checkbox" />
+            <span>生成 Emby 刮削 (.nfo / tvshow.nfo，适配抖音·B站·YouTube·微博·TG 视频)</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- 分组 2：CookieCloud 统一同步（折叠） -->
+      <div class="card settings-card">
+        <details id="cookieCloudDetails" class="clean-details">
+          <summary class="details-head">
+            <div class="row-gap">
+              <span class="details-title">CookieCloud 自动同步</span>
+              <span id="cookieCloudPwdStatus" class="status-chip muted">--</span>
+            </div>
+            <span class="muted details-hint">点击展开</span>
+          </summary>
+          <div class="form-grid" style="margin-top:12px">
+            <label style="grid-column:1 / -1">服务器地址
+              <input id="setCookieCloudUrl" type="text" placeholder="http://your-nas:3000/cookiecloud" />
             </label>
-            <label>Happy Capy 最大并发下载数
+            <label>用户 KEY (UUID)
+              <input id="setCookieCloudUuid" type="text" placeholder="输入 UUID" />
+            </label>
+            <label>端对端密码
+              <input id="setCookieCloudPassword" type="password" autocomplete="new-password" placeholder="留空则保持已存密码" />
+            </label>
+          </div>
+          <div class="check-row">
+            <label class="check-label check-pill">
+              <input id="setCookieCloudAutoSync" type="checkbox" checked />
+              <span>定时追更前自动拉取最新 Cookie</span>
+            </label>
+          </div>
+          <div class="card-foot">
+            <span id="cookieCloudSyncMsg" class="muted">支持抖音 / TikTok / X / B站 / YouTube / 微博</span>
+            <button id="syncCookieCloudSettingsBtn" class="btn btn-secondary">保存并立即同步</button>
+          </div>
+        </details>
+      </div>
+
+      <!-- 分组 3：Happy Capy 引擎参数（折叠） -->
+      <div class="card settings-card">
+        <details id="hcSettingsDetails" class="clean-details">
+          <summary class="details-head">
+            <span class="details-title">Happy Capy 引擎参数</span>
+            <span class="muted details-hint">订阅地址 / 并发 / 目录模板</span>
+          </summary>
+          <div class="form-grid" style="margin-top:12px">
+            <label style="grid-column:1 / -1">订阅地址 (widgets.json)
+              <input id="setHcWidgets" type="text" placeholder="http://your-server:8789/widgets.json" />
+            </label>
+            <label>最大下载并发
               <input id="setHcConc" type="number" min="1" max="6" />
             </label>
-            <label>Happy Capy 单任务分片线程数
+            <label>分片线程数
               <input id="setHcThreads" type="number" min="1" max="16" />
             </label>
-            <label>Happy Capy 跨组件搜索并发
+            <label>搜索并发数
               <input id="setHcSearchConc" type="number" min="1" max="16" />
             </label>
-            <label>Happy Capy 单组件搜索超时 (秒)
+            <label>搜索超时 (秒)
               <input id="setHcSearchTimeout" type="number" min="3" max="30" />
             </label>
-            <label>Happy Capy「下载全部」软上限
+            <label>批量下载上限
               <input id="setHcBatchLimit" type="number" min="10" max="1000" />
             </label>
-            <label>Happy Capy 目录保存模板
+            <label>目录保存模板
               <select id="setHcFolder">
                 <option value="provider_category">组件 / 类别 / 标题.mp4</option>
                 <option value="provider">组件 / 标题.mp4</option>
@@ -632,98 +708,62 @@
             </label>
           </div>
         </details>
-        <label>通用测试引擎并发数
-          <input id="setGenConc" type="number" min="1" max="6" />
-        </label>
-        <label>通用测试默认子目录
-          <input id="setGenSubdir" type="text" placeholder="通用" />
-        </label>
-        <label>有声书 / 播客落盘目录模式
-          <select id="setPodcastOutputMode">
-            <option value="audiobooks">直通 Audiobookshelf（/audiobooks）</option>
-            <option value="downloads">归集目录（/downloads/MediaDownloader/有声书）</option>
-          </select>
-        </label>
-        <label>快捷投递安全密钥（可选，供 /api/ingest 校验）
-          <input id="setIngestToken" type="text" placeholder="留空表示局域网免密直投" />
-        </label>
-        <label class="check-label" style="grid-column:1 / -1;margin-top:2px">
-          <input id="setEmbyNfo" type="checkbox" />
-          视频下载完成后自动生成 Emby 刮削文件（.nfo 与博主合集 tvshow.nfo）
-        </label>
-        <div style="grid-column:1 / -1;border-top:1px solid var(--border, #2a3140);margin:6px 0;padding-top:12px">
-          <div class="row-between">
-            <strong>CookieCloud 自动同步（抖音 / TikTok / X / B站 / YouTube / 微博）</strong>
-            <span id="cookieCloudPwdStatus" class="muted">--</span>
-          </div>
-        </div>
-        <label style="grid-column:1 / -1">CookieCloud 服务器地址
-          <input id="setCookieCloudUrl" type="text" placeholder="例如 http://your-nas:3000/cookiecloud" />
-        </label>
-        <label>用户 KEY · UUID
-          <input id="setCookieCloudUuid" type="text" placeholder="输入你的 CookieCloud UUID" />
-        </label>
-        <label>端对端加密密码
-          <input id="setCookieCloudPassword" type="password" autocomplete="new-password" placeholder="输入端对端加密密码（保存后脱敏隐藏）" />
-        </label>
-        <label class="check-label" style="grid-column:1 / -1;margin-top:2px">
-          <input id="setCookieCloudAutoSync" type="checkbox" checked />
-          定时追更前自动从 CookieCloud 拉取最新抖音 &amp; X Cookie
-        </label>
       </div>
-      <div class="row-between" style="margin-top:14px">
-        <span id="cookieCloudSyncMsg" class="muted">Gallery-DL 为保护 X 账号安全固定单线程串行执行，默认目录 /downloads/MediaDownloader/X</span>
-        <div class="row-gap">
-          <button id="syncCookieCloudSettingsBtn" class="btn btn-secondary">保存并立即同步 CookieCloud</button>
-          <button id="saveSettingsBtn" class="btn btn-primary">保存全部设置</button>
-        </div>
-      </div>
-    </div>
 
-    <div class="card" style="margin-top:14px">
-      <div class="row-between">
-        <div class="row-gap" style="flex-wrap:wrap">
-          <h3 style="margin:0">Telegram 客户端配置与登录认证</h3>
-          <span id="tgSettingsAuthStatus" class="muted">--</span>
-          <span id="tgHashStatus" class="muted"></span>
-        </div>
-        <button id="tgLogoutBtn" class="btn btn-ghost btn-sm">注销当前会话</button>
-      </div>
-      <details id="tgAuthDetails" style="margin-top:10px">
-        <summary class="muted" style="cursor:pointer;user-select:none">展开配置 API ID / API Hash 或登录 / 切换 Telegram 账号</summary>
-        <div class="form-grid" style="margin-top:10px">
-          <label>Telegram API ID（my.telegram.org 申请）
-            <input id="setTgApiId" type="text" autocomplete="off" placeholder="数字 ID，例如 12345678" />
-          </label>
-          <label>Telegram API Hash
-            <input id="setTgApiHash" type="password" autocomplete="new-password" placeholder="输入 api_hash（保存后脱敏隐藏）" />
-          </label>
-          <label>Telegram 代理通道
-            <select id="tgProxyOverride">
-              <option value="global">跟随全局代理（推荐）</option>
-              <option value="socks5">切换局域网 SOCKS5（DEFAULT_SOCKS5_PROXY）</option>
-              <option value="direct">直连（不使用代理）</option>
-            </select>
-          </label>
-          <label>手机号（含国际区号，如 +86）
-            <input id="tgPhoneInput" type="text" autocomplete="off" placeholder="+8613800138000" />
-          </label>
-          <label>收到的验证码
-            <input id="tgCodeInput" type="text" autocomplete="one-time-code" placeholder="5位验证码" />
-          </label>
-          <label>两步验证云密码（仅开启2FA时填写）
-            <input id="tg2faInput" type="password" autocomplete="new-password" placeholder="无两步验证可留空" />
-          </label>
-        </div>
-        <div class="row-between" style="margin-top:10px;gap:10px;flex-wrap:wrap">
-          <span id="tgAuthHint" class="muted">发码后若已登录过其他设备，验证码会先发到 Telegram App 内官方聊天「Telegram」中</span>
+      <!-- 分组 4：Telegram 客户端配置与登录 -->
+      <div class="card settings-card">
+        <div class="card-head">
           <div class="row-gap">
-            <button id="tgSendCodeBtn" class="btn btn-secondary">1. 发送验证码</button>
-            <button id="tgResendCodeBtn" class="btn btn-ghost">改用短信重发</button>
-            <button id="tgVerifyBtn" class="btn btn-primary">2. 验证登录</button>
+            <h3>Telegram 客户端与登录</h3>
+            <span id="tgSettingsAuthStatus" class="status-chip muted">--</span>
+            <span id="tgHashStatus" class="muted"></span>
           </div>
+          <button id="tgLogoutBtn" class="btn btn-ghost btn-sm">注销会话</button>
         </div>
-      </details>
+        <details id="tgAuthDetails" class="clean-details" style="margin-top:6px">
+          <summary class="details-head">
+            <span class="muted">配置 API 凭据或登录 / 切换账号</span>
+            <span class="muted details-hint">点击展开</span>
+          </summary>
+          <div class="form-grid" style="margin-top:12px">
+            <label>API ID
+              <input id="setTgApiId" type="text" autocomplete="off" placeholder="my.telegram.org 数字 ID" />
+            </label>
+            <label>API Hash
+              <input id="setTgApiHash" type="password" autocomplete="new-password" placeholder="留空则保持已存 Hash" />
+            </label>
+            <label>代理通道
+              <select id="tgProxyOverride">
+                <option value="global">跟随全局代理（推荐）</option>
+                <option value="socks5">局域网 SOCKS5</option>
+                <option value="direct">直连（无代理）</option>
+              </select>
+            </label>
+            <label>手机号
+              <input id="tgPhoneInput" type="text" autocomplete="off" placeholder="+8613800138000" />
+            </label>
+            <label>验证码
+              <input id="tgCodeInput" type="text" autocomplete="one-time-code" placeholder="5位验证码" />
+            </label>
+            <label>两步验证密码
+              <input id="tg2faInput" type="password" autocomplete="new-password" placeholder="未开启可留空" />
+            </label>
+          </div>
+          <div class="card-foot">
+            <span id="tgAuthHint" class="muted">验证码优先发往已登录客户端，无设备可用可点短信重发</span>
+            <div class="row-gap">
+              <button id="tgSendCodeBtn" class="btn btn-secondary btn-sm">1. 发送验证码</button>
+              <button id="tgResendCodeBtn" class="btn btn-ghost btn-sm">短信重发</button>
+              <button id="tgVerifyBtn" class="btn btn-primary btn-sm">2. 验证登录</button>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <!-- 统一保存按钮 -->
+      <div class="settings-actions">
+        <button id="saveSettingsBtn" class="btn btn-primary">保存全部设置</button>
+      </div>
     </div>
   </section>
 

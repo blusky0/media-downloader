@@ -27,7 +27,7 @@ from .db import (
     set_provider_proxy,
     update_task,
 )
-from .downloader import DownloadManager, create_search_hardlink, is_from_search, sanitize_name
+from .downloader import DownloadManager, create_search_hardlink, extract_search_keyword, is_from_search, sanitize_name
 
 router = APIRouter(prefix="/api/engines/happy_capy", tags=["happy_capy"])
 dl_manager = DownloadManager()
@@ -267,7 +267,7 @@ async def enqueue_items(req: EnqueueRequest) -> dict[str, Any]:
                     from pathlib import Path
                     lp = create_search_hardlink(
                         Path(src),
-                        item.provider_title or item.provider_id,
+                        extract_search_keyword(item.category_title),
                         sanitize_name(item.title, 100),
                     )
                     if lp:

@@ -11,10 +11,13 @@ from typing import Any
 
 import httpx
 
+from app.core.media_meta import consolidate_same_title, unique_dest_path, unique_dir_path
+
 from .client import HappyCapyClient
 from .config import DOWNLOAD_DIR, load_settings
 from .db import (
     fetch_next_queued,
+    get_downloaded_record,
     get_provider_proxy,
     mark_downloaded,
     reset_interrupted_tasks,
@@ -60,19 +63,32 @@ def is_from_search(category_title: str) -> bool:
     return c.startswith(("搜索:", "搜索-"))
 
 
+def extract_search_keyword(category_title: str) -> str:
+    """提取干净的搜索关键词。"""
+    c = (category_title or "").strip()
+    for prefix in ("搜索:", "搜索-"):
+        if c.startswith(prefix):
+            return sanitize_name(c[len(prefix):], 60) or "其他"
+    return sanitize_name(c, 60) or "其他"
+
+
 def create_search_hardlink(
     src_path: Path,
-    provider_title: str,
+    keyword: str,
     show_name: str,
 ) -> str:
-    """将已下载文件/剧集目录硬链接到 /downloads/happy capy 资源/搜索/<组件名>/ 下（零额外空间）。"""
+    """将已下载文件/剧集目录硬链接到外层唯一的 `搜索/<搜索关键词>/` 下（零额外空间）。"""
     if not src_path.exists():
         return ""
-    search_root = DOWNLOAD_DIR / "搜索" / sanitize_name(provider_title, 60)
+    kw_dir = sanitize_name(keyword or "其他", 60)
+    search_root = DOWNLOAD_DIR / "搜索" / kw_dir
     search_root.mkdir(parents=True, exist_ok=True)
+    clean_show = sanitize_name(show_name, 100)
     try:
         if src_path.is_dir():
-            dst_dir = search_root / sanitize_name(show_name, 100)
+            dst_dir = search_root / clean_show
+            if dst_dir.exists() and not dst_dir.is_dir():
+                dst_dir = unique_dir_path(search_root, clean_show)
             dst_dir.mkdir(parents=True, exist_ok=True)
             linked = 0
             for f in sorted(src_path.iterdir()):
@@ -80,14 +96,19 @@ def create_search_hardlink(
                     continue
                 dst = dst_dir / f.name
                 if dst.exists():
-                    continue
+                    if dst.stat().st_ino == f.stat().st_ino:
+                        continue
+                    dst = unique_dest_path(dst_dir, f.stem, f.suffix)
                 os.link(f, dst)
                 linked += 1
             return str(dst_dir) if (linked > 0 or dst_dir.exists()) else ""
         else:
-            dst = search_root / src_path.name
-            if not dst.exists():
-                os.link(src_path, dst)
+            dst = search_root / f"{clean_show}{src_path.suffix}"
+            if dst.exists():
+                if dst.stat().st_ino == src_path.stat().st_ino:
+                    return str(dst)
+                dst = unique_dest_path(search_root, clean_show, src_path.suffix)
+            os.link(src_path, dst)
             return str(dst)
     except Exception:
         return ""
@@ -294,19 +315,33 @@ class DownloadManager:
             if not episodes:
                 raise RuntimeError("未解析到任何可播放分集")
 
-            # 单集模式：保持原平铺文件名
+            # 单集模式：无数字 ID 后缀，同目录撞名使用 (2) 并在同目录自动归集
             if len(episodes) == 1:
                 ep = episodes[0]
-                base_name = show_name
-                if (out_dir / f"{base_name}.mp4").exists() and (out_dir / f"{base_name}.mp4").stat().st_size > 1024:
-                    base_name = sanitize_name(f"{title}_{item_id}", 115)
+                done_rec = get_downloaded_record(provider_id, item_id)
+                if done_rec and not bool(task.get("force")):
+                    existing_fp = Path(str(done_rec["file_path"]))
+                    if existing_fp.is_file() and existing_fp.stat().st_size > 1024:
+                        link_note = ""
+                        if is_from_search(category_title):
+                            lp = create_search_hardlink(existing_fp, extract_search_keyword(category_title), show_name)
+                            if lp:
+                                link_note = "（已硬链接至搜索目录）"
+                        update_task(
+                            tid, status="completed", progress=100, speed=f"已存在跳过{link_note}",
+                            file_path=str(existing_fp), file_size=existing_fp.stat().st_size, error_msg="",
+                        )
+                        return
+
+                target_file = unique_dest_path(out_dir, show_name, ".mp4")
                 final_file = await self._download_single_stream(
-                    tid, ep["url"], ep["headers"], out_dir, base_name, threads, proxy_url
+                    tid, ep["url"], ep["headers"], out_dir, target_file.stem, threads, proxy_url
                 )
                 size = final_file.stat().st_size
+                final_file = consolidate_same_title(out_dir, show_name, track_file=final_file) or final_file
                 link_note = ""
                 if is_from_search(category_title):
-                    lp = create_search_hardlink(final_file, provider_title, show_name)
+                    lp = create_search_hardlink(final_file, extract_search_keyword(category_title), show_name)
                     if lp:
                         link_note = "（已硬链接至搜索目录）"
                 mark_downloaded(provider_id, item_id, title, str(final_file), size)
@@ -316,8 +351,14 @@ class DownloadManager:
                 )
                 return
 
-            # 多集模式：自动创建剧名子目录，按 E01 / E02 ... 逐集下载（已存在自动跳过）
-            series_dir = out_dir / show_name
+            # 多集模式：仅同一 (provider_id, item_id) 复用原剧集目录；不同 ID 重名用 (2)
+            done_rec = get_downloaded_record(provider_id, item_id)
+            if done_rec and Path(str(done_rec.get("file_path") or "")).is_dir():
+                series_dir = Path(str(done_rec["file_path"]))
+            elif task.get("file_path") and Path(str(task["file_path"])).is_dir():
+                series_dir = Path(str(task["file_path"]))
+            else:
+                series_dir = unique_dir_path(out_dir, show_name)
             series_dir.mkdir(parents=True, exist_ok=True)
             total_eps = len(episodes)
             total_size = 0
@@ -383,7 +424,7 @@ class DownloadManager:
             else:
                 link_note = ""
                 if is_from_search(category_title):
-                    lp = create_search_hardlink(series_dir, provider_title, show_name)
+                    lp = create_search_hardlink(series_dir, extract_search_keyword(category_title), show_name)
                     if lp:
                         link_note = "，已硬链接至搜索目录"
                 mark_downloaded(provider_id, item_id, title, str(series_dir), total_size)

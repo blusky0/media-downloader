@@ -23,8 +23,22 @@ RUN set -eux; \
     fi; \
     apt-get -o Acquire::http::Timeout=30 update && \
     apt-get -o Acquire::http::Timeout=30 install -y --no-install-recommends \
-      ffmpeg curl ca-certificates tar tzdata && \
+      ffmpeg curl ca-certificates tar tzdata unzip && \
     rm -rf /var/lib/apt/lists/*
+
+# 安装 Deno（yt-dlp 官方默认 JS 运行时，消除 YouTube 格式降级警告）
+RUN set -eux; \
+    deno_arch="x86_64-unknown-linux-gnu"; \
+    if [ "${TARGETARCH}" = "arm64" ]; then deno_arch="aarch64-unknown-linux-gnu"; fi; \
+    url="https://github.com/denoland/deno/releases/latest/download/deno-${deno_arch}.zip"; \
+    proxy_opt=""; \
+    if [ -n "${PROXY_URL}" ]; then proxy_opt="--proxy ${PROXY_URL}"; fi; \
+    if curl -fsSL ${proxy_opt} --retry 3 --max-time 90 "$url" -o /tmp/deno.zip; then \
+      unzip -oq /tmp/deno.zip -d /usr/local/bin && chmod +x /usr/local/bin/deno && \
+      rm -f /tmp/deno.zip && /usr/local/bin/deno --version; \
+    else \
+      echo "WARN: deno download failed, yt-dlp will run without JS runtime"; \
+    fi
 
 # 安装 N_m3u8DL-RE（支持 amd64 / arm64，可选 PROXY_URL）
 RUN set -eux; \

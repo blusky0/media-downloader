@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -12,10 +13,13 @@ from Crypto.Util.Padding import unpad
 
 from app.core.config import (
     GDL_CONFIG_DIR,
+    MD_CONFIG_DIR,
     VIDEO_SUBS_CONFIG_DIR,
     WEIBO_CONFIG_DIR,
     load_global_settings,
 )
+
+COOKIE_INVALID_STATE_FILE = MD_CONFIG_DIR / "cookie_invalid_state.json"
 
 DOUYIN_DOMAINS = ("douyin.com",)
 TIKTOK_DOMAINS = ("tiktok.com",)
@@ -27,24 +31,28 @@ NETSCAPE_TARGET_SPECS: dict[str, dict[str, Any]] = {
         "domains": ("x.com", "twitter.com"),
         "cookie_file": GDL_CONFIG_DIR / "x-cookies.txt",
         "required_keys": ("auth_token", "ct0"),
+        "match_mode": "all",
     },
     "bilibili": {
         "label": "B站 (Bilibili)",
         "domains": ("bilibili.com", "bilivideo.com"),
         "cookie_file": VIDEO_SUBS_CONFIG_DIR / "bili-cookies.txt",
         "required_keys": ("SESSDATA",),
+        "match_mode": "all",
     },
     "youtube": {
         "label": "YouTube",
         "domains": ("youtube.com", "google.com"),
         "cookie_file": VIDEO_SUBS_CONFIG_DIR / "yt-cookies.txt",
-        "required_keys": ("SAPISID", "SID"),
+        "required_keys": ("__Secure-3PSID", "__Secure-1PSID", "SAPISID", "SID", "LOGIN_INFO"),
+        "match_mode": "any",
     },
     "weibo": {
         "label": "微博",
         "domains": ("weibo.com", "weibo.cn", "sina.com.cn"),
         "cookie_file": WEIBO_CONFIG_DIR / "weibo-cookies.txt",
         "required_keys": ("SUB",),
+        "match_mode": "all",
     },
 }
 
@@ -193,22 +201,116 @@ def write_netscape_cookie_file(path: Path, content: str) -> None:
     path.write_text(text + "\n", encoding="utf-8")
 
 
-def check_netscape_cookie_file(path: Path, required_keys: tuple[str, ...]) -> dict[str, Any]:
+def _load_invalid_state() -> dict[str, int]:
+    if not COOKIE_INVALID_STATE_FILE.exists():
+        return {}
+    try:
+        data = json.loads(COOKIE_INVALID_STATE_FILE.read_text(encoding="utf-8"))
+        return {str(k): int(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_invalid_state(state: dict[str, int]) -> None:
+    MD_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    COOKIE_INVALID_STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def mark_cookie_rotated(target: str) -> None:
+    """标记某平台当前 mtime 版本的 Cookie 已被远端轮换失效，在重新同步前跳过挂载。"""
+    spec = NETSCAPE_TARGET_SPECS.get(target)
+    if not spec:
+        return
+    path: Path = spec["cookie_file"]
+    if not path.exists():
+        return
+    state = _load_invalid_state()
+    state[target] = int(path.stat().st_mtime_ns)
+    _save_invalid_state(state)
+
+
+def is_cookie_rotated(target: str) -> bool:
+    """检查目标平台当前 Cookie 文件是否仍为已标记失效的旧版本。"""
+    spec = NETSCAPE_TARGET_SPECS.get(target)
+    if not spec:
+        return False
+    path: Path = spec["cookie_file"]
+    if not path.exists():
+        return False
+    recorded_mtime = _load_invalid_state().get(target)
+    if not recorded_mtime:
+        return False
+    return int(path.stat().st_mtime_ns) == recorded_mtime
+
+
+def check_netscape_cookie_file(
+    path: Path,
+    required_keys: tuple[str, ...],
+    match_mode: str = "all",
+    target: str = "",
+) -> dict[str, Any]:
     if not path.exists():
         return {"ok": False, "updated_at": "", "message": "未配置 Cookie（可从 CookieCloud 一键同步）"}
     txt = path.read_text(encoding="utf-8", errors="replace")
     mtime = time.strftime("%Y-%m-%d %H:%M", time.localtime(path.stat().st_mtime))
     flags = {k: (f"\t{k}\t" in txt) for k in required_keys}
-    ok = any(flags.values()) if len(required_keys) == 1 else all(flags.values())
+    ok = any(flags.values()) if (match_mode == "any" or len(required_keys) == 1) else all(flags.values())
+    if target and ok and is_cookie_rotated(target):
+        return {
+            "ok": False,
+            "rotated": True,
+            "updated_at": mtime,
+            "flags": flags,
+            "message": f"Cookie 已被浏览器安全轮换失效（更新于 {mtime}，公开视频将自动免 Cookie 下载；如需会员/受限视频请无痕导出后更新）",
+        }
     if ok:
-        return {"ok": True, "updated_at": mtime, "flags": flags, "message": f"Cookie 就绪（更新于 {mtime}）"}
+        return {"ok": True, "rotated": False, "updated_at": mtime, "flags": flags, "message": f"Cookie 就绪（更新于 {mtime}）"}
+    if match_mode == "any":
+        return {
+            "ok": False,
+            "rotated": False,
+            "updated_at": mtime,
+            "flags": flags,
+            "message": f"Cookie 未包含登录凭据（当前仅访客态，公开视频可直接免 Cookie 下载）",
+        }
     missing = [k for k, v in flags.items() if not v]
     return {
         "ok": False,
+        "rotated": False,
         "updated_at": mtime,
         "flags": flags,
         "message": f"Cookie 缺少关键字段: {', '.join(missing) or '无有效内容'}",
     }
+
+
+def is_cookie_file_usable(target: str) -> bool:
+    """判断指定平台 Cookie 是否存在、有效且未处于轮换失效状态。"""
+    spec = NETSCAPE_TARGET_SPECS.get(target)
+    if not spec:
+        return False
+    res = check_netscape_cookie_file(
+        spec["cookie_file"],
+        spec["required_keys"],
+        match_mode=str(spec.get("match_mode", "all")),
+        target=target,
+    )
+    return bool(res.get("ok"))
+
+
+def resolve_cookie_file_for_url(url: str) -> Path | None:
+    """根据 URL 域名自动匹配可用且未轮换失效的平台 Netscape Cookie 文件。"""
+    low = (url or "").lower()
+    if not low:
+        return None
+    if ("bilibili.com" in low or "b23.tv" in low) and is_cookie_file_usable("bilibili"):
+        return NETSCAPE_TARGET_SPECS["bilibili"]["cookie_file"]
+    if ("youtube.com" in low or "youtu.be" in low) and is_cookie_file_usable("youtube"):
+        return NETSCAPE_TARGET_SPECS["youtube"]["cookie_file"]
+    if ("weibo.com" in low or "weibo.cn" in low) and is_cookie_file_usable("weibo"):
+        return NETSCAPE_TARGET_SPECS["weibo"]["cookie_file"]
+    if ("x.com" in low or "twitter.com" in low) and is_cookie_file_usable("gallery_dl"):
+        return NETSCAPE_TARGET_SPECS["gallery_dl"]["cookie_file"]
+    return None
 
 
 def fetch_cookiecloud_data(url: str, uuid: str, password: str) -> dict[str, Any]:
@@ -301,8 +403,12 @@ def sync_from_cookiecloud(
                 gdl_service.update_cookies_text(netscape_text)
             else:
                 write_netscape_cookie_file(spec["cookie_file"], netscape_text)
-            missing = [k for k, ok in flags.items() if not ok]
-            warn = f"（缺 {', '.join(missing)}，可能未登录）" if missing else "（登录态有效）"
+            if str(spec.get("match_mode", "all")) == "any":
+                ok_any = any(flags.values())
+                warn = "（登录态有效）" if ok_any else "（仅访客 Cookie，公开视频免 Cookie 也可下载）"
+            else:
+                missing = [k for k, ok in flags.items() if not ok]
+                warn = f"（缺 {', '.join(missing)}，可能未登录）" if missing else "（登录态有效）"
             msg = f"已同步 {spec['label']} Cookie（{cnt} 项）{warn}"
             results[key] = {"ok": True, "count": cnt, "flags": flags, "message": msg}
             summary_msgs.append(msg)

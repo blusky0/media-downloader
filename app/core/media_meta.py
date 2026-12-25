@@ -117,6 +117,110 @@ def write_video_nfo(
     return nfo_path
 
 
+_VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".flv", ".ts", ".mp3", ".m4a"}
+_SIDECAR_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".nfo", ".srt", ".ass", ".vtt")
+_COUNTER_SUFFIX_RE = re.compile(r"\s+\(\d+\)$")
+
+
+def format_date_ymd(raw: str = "") -> str:
+    """将日期字符串格式化为 YYYY-MM-DD。"""
+    digits = re.sub(r"\D+", "", raw or "")
+    if len(digits) >= 8:
+        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def strip_counter_suffix(stem: str) -> str:
+    return _COUNTER_SUFFIX_RE.sub("", (stem or "").strip()).strip()
+
+
+def unique_dest_path(dir_path: Path, stem: str, ext: str, *, fallback_date: str = "") -> Path:
+    """在 dir_path 下生成无多余数字 ID 的唯一路径；重名则依次使用 ` (2)`, ` (3)`。"""
+    dir_path.mkdir(parents=True, exist_ok=True)
+    clean_stem = sanitize_name(stem, max_len=95, fallback=fallback_date or format_date_ymd())
+    ext_norm = ext if (not ext or ext.startswith(".")) else f".{ext}"
+    cand = dir_path / f"{clean_stem}{ext_norm}"
+    if not cand.exists() and not (dir_path / clean_stem).exists():
+        return cand
+    idx = 2
+    while True:
+        cand = dir_path / f"{clean_stem} ({idx}){ext_norm}"
+        if not cand.exists():
+            return cand
+        idx += 1
+
+
+def unique_dir_path(dir_path: Path, name: str, *, fallback_date: str = "") -> Path:
+    """在 dir_path 下生成唯一子目录路径；重名则依次使用 ` (2)`, ` (3)`。"""
+    dir_path.mkdir(parents=True, exist_ok=True)
+    clean_name = sanitize_name(name, max_len=95, fallback=fallback_date or format_date_ymd())
+    cand = dir_path / clean_name
+    if not cand.exists():
+        return cand
+    idx = 2
+    while True:
+        cand = dir_path / f"{clean_name} ({idx})"
+        if not cand.exists():
+            return cand
+        idx += 1
+
+
+def move_with_sidecars(src: Path, dst: Path) -> Path:
+    """移动主媒体文件并同步移动同名封面/字幕/.nfo 边车文件。"""
+    if not src.exists() or src.resolve() == dst.resolve():
+        return dst
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    src_stem = src.stem
+    src_dir = src.parent
+    src.replace(dst)
+    for sext in _SIDECAR_EXTS:
+        if sext == src.suffix.lower():
+            continue
+        sc = src_dir / f"{src_stem}{sext}"
+        if sc.exists() and sc.is_file():
+            target_sc = dst.with_suffix(sext)
+            if not target_sc.exists():
+                sc.replace(target_sc)
+    return dst
+
+
+def consolidate_same_title(dir_path: Path, raw_stem: str, track_file: Path | None = None) -> Path | None:
+    """同一目录内部存在同名多个文件或已有同名子目录时，自动归集到 `<片名>/` 子目录。
+    若传入 track_file，返回其归集后的最新文件路径（未归集则返回原 track_file 或 None）。
+    """
+    base_stem = strip_counter_suffix(sanitize_name(raw_stem, max_len=95, fallback=""))
+    if not base_stem or not dir_path.exists():
+        return track_file
+    sub_dir = dir_path / base_stem
+    matches: list[Path] = []
+    for item in sorted(dir_path.iterdir()):
+        if not item.is_file():
+            continue
+        if item.suffix.lower() not in _VIDEO_EXTS:
+            continue
+        if strip_counter_suffix(item.stem) == base_stem:
+            matches.append(item)
+
+    if not matches:
+        return track_file
+    if len(matches) < 2 and not (sub_dir.exists() and sub_dir.is_dir()):
+        return track_file
+
+    sub_dir.mkdir(parents=True, exist_ok=True)
+    tracked_ino = track_file.stat().st_ino if (track_file and track_file.exists()) else None
+    tracked_resolved = track_file.resolve() if track_file else None
+    new_tracked = track_file
+    for f in matches:
+        is_tracked = bool(
+            track_file and ((tracked_ino is not None and f.stat().st_ino == tracked_ino) or f.resolve() == tracked_resolved)
+        )
+        target = unique_dest_path(sub_dir, base_stem, f.suffix)
+        moved = move_with_sidecars(f, target)
+        if is_tracked:
+            new_tracked = moved
+    return new_tracked if track_file is not None else sub_dir
+
+
 def get_dir_storage_stats(root_dir: Path) -> dict[str, Any]:
     count = 0
     total_bytes = 0

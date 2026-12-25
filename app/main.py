@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import FastAPI, Form, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -119,13 +119,24 @@ class IngestRequest(BaseModel):
     token: str = ""
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon():
+    icon_path = STATIC_DIR / "favicon.svg"
+    if icon_path.exists():
+        return FileResponse(str(icon_path), media_type="image/svg+xml")
+    return JSONResponse({}, status_code=404)
+
+
 @app.get("/")
 async def index() -> HTMLResponse:
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     css_ver = int((STATIC_DIR / "style.css").stat().st_mtime) if (STATIC_DIR / "style.css").exists() else 1
     js_ver = int((STATIC_DIR / "app.js").stat().st_mtime) if (STATIC_DIR / "app.js").exists() else 1
-    html = html.replace("/static/style.css?v=20261225", f"/static/style.css?v={css_ver}").replace(
-        "/static/app.js?v=20261225", f"/static/app.js?v={js_ver}"
+    ico_ver = int((STATIC_DIR / "favicon.svg").stat().st_mtime) if (STATIC_DIR / "favicon.svg").exists() else 1
+    html = (
+        html.replace("/static/style.css?v=20261225", f"/static/style.css?v={css_ver}")
+        .replace("/static/app.js?v=20261225", f"/static/app.js?v={js_ver}")
+        .replace("/static/favicon.svg?v=20261225", f"/static/favicon.svg?v={ico_ver}")
     )
     html = html.replace('href="/static/style.css"', f'href="/static/style.css?v={css_ver}"').replace(
         'src="/static/app.js"', f'src="/static/app.js?v={js_ver}"'

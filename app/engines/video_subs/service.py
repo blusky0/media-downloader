@@ -25,14 +25,19 @@ from app.core.cookiecloud import (
     NETSCAPE_TARGET_SPECS,
     auto_sync_target,
     check_netscape_cookie_file,
+    is_cookie_file_usable,
+    mark_cookie_rotated,
     write_netscape_cookie_file,
 )
 from app.core.media_meta import (
     append_engine_log,
+    consolidate_same_title,
     get_dir_storage_stats,
     load_json_state,
+    move_with_sidecars,
     now_str,
     save_json_state,
+    unique_dest_path,
     write_video_nfo,
 )
 
@@ -154,13 +159,21 @@ def classify_target(url: str) -> Tuple[str, str, str, str]:
 
 
 def check_cookie_status() -> Dict[str, Any]:
-    bili = check_netscape_cookie_file(BILI_COOKIE_FILE, NETSCAPE_TARGET_SPECS["bilibili"]["required_keys"])
-    yt = check_netscape_cookie_file(YT_COOKIE_FILE, NETSCAPE_TARGET_SPECS["youtube"]["required_keys"])
+    bili_spec = NETSCAPE_TARGET_SPECS["bilibili"]
+    yt_spec = NETSCAPE_TARGET_SPECS["youtube"]
+    bili = check_netscape_cookie_file(
+        bili_spec["cookie_file"], bili_spec["required_keys"],
+        match_mode=str(bili_spec.get("match_mode", "all")), target="bilibili",
+    )
+    yt = check_netscape_cookie_file(
+        yt_spec["cookie_file"], yt_spec["required_keys"],
+        match_mode=str(yt_spec.get("match_mode", "any")), target="youtube",
+    )
     return {
         "bilibili": bili,
         "youtube": yt,
         "ok": bool(bili["ok"] or yt["ok"]),
-        "message": f"B站: {'就绪' if bili['ok'] else '未配置'} | YT: {'就绪' if yt['ok'] else '未配置'}",
+        "message": f"B站: {'就绪' if bili['ok'] else '未配置'} | YT: {'就绪' if yt['ok'] else ('已轮换失效' if yt.get('rotated') else '未登录/免Cookie')}",
     }
 
 
@@ -238,7 +251,7 @@ def enqueue_inputs(
     return {"added": len(added_items), "skipped": skipped, "items": added_items}
 
 
-def _build_ytdlp_cmd(task: Dict[str, Any]) -> Tuple[List[str], Dict[str, str]]:
+def _build_ytdlp_cmd(task: Dict[str, Any], skip_cookies: bool = False) -> Tuple[List[str], Dict[str, str], bool]:
     plat = task["platform"]
     kind = task["kind"]
     mode = task.get("mode", "auto")
@@ -255,7 +268,7 @@ def _build_ytdlp_cmd(task: Dict[str, Any]) -> Tuple[List[str], Dict[str, str]]:
     out_tpl = str(
         sub_root
         / "%(uploader,channel|未知作者).60B"
-        / "%(upload_date>%Y%m%d,release_date>%Y%m%d|00000000)s_%(title).80B [%(id)s].%(ext)s"
+        / "%(title).85B__YTID__%(id)s.%(ext)s"
     )
 
     fmt_map = {
@@ -285,9 +298,12 @@ def _build_ytdlp_cmd(task: Dict[str, Any]) -> Tuple[List[str], Dict[str, str]]:
     if subtitles:
         cmd.extend(["--write-subs", "--write-auto-subs", "--sub-langs", "zh.*,zh-Hans,zh-Hant,en.*", "--convert-subs", "srt", "--embed-subs"])
 
-    cookie_file = BILI_COOKIE_FILE if plat == "bilibili" else YT_COOKIE_FILE
-    if cookie_file.exists():
-        cmd.extend(["--cookies", str(cookie_file)])
+    used_cookie = False
+    if not skip_cookies and is_cookie_file_usable(plat):
+        cookie_file = BILI_COOKIE_FILE if plat == "bilibili" else YT_COOKIE_FILE
+        if cookie_file.exists():
+            cmd.extend(["--cookies", str(cookie_file)])
+            used_cookie = True
 
     archive_file = BILI_ARCHIVE_FILE if plat == "bilibili" else YT_ARCHIVE_FILE
     cmd.extend(["--download-archive", str(archive_file)])
@@ -305,17 +321,20 @@ def _build_ytdlp_cmd(task: Dict[str, Any]) -> Tuple[List[str], Dict[str, str]]:
             env.pop(k, None)
 
     cmd.append(task["url"])
-    return cmd, env
+    return cmd, env, used_cookie
 
 
-def _run_task(task: Dict[str, Any]) -> Tuple[int, int, str]:
+def _run_ytdlp_once(task: Dict[str, Any], skip_cookies: bool = False) -> Tuple[int, int, str, bool, bool]:
     global ACTIVE_PROC, ACTIVE_ABORTED
-    ACTIVE_ABORTED = False
-    cmd, env = _build_ytdlp_cmd(task)
-    append_log("INFO", f"执行任务 [{task['label']}] -> {' '.join(cmd[:8])} ... {task['url']}")
+    cmd, env, used_cookie = _build_ytdlp_cmd(task, skip_cookies=skip_cookies)
+    append_log(
+        "INFO",
+        f"执行任务 [{task['label']}] ({'免Cookie' if not used_cookie else '带Cookie'}) -> {' '.join(cmd[:8])} ... {task['url']}",
+    )
 
     downloaded_cnt = 0
     note = ""
+    cookie_rotated = False
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -337,11 +356,22 @@ def _run_task(task: Dict[str, Any]) -> Tuple[int, int, str]:
         if line.startswith("AFTER_MOVE\t"):
             parts = line.split("\t")
             if len(parts) >= 2:
-                fpath = Path(parts[1].strip())
+                raw_fpath = Path(parts[1].strip())
                 creator = parts[2].strip() if len(parts) > 2 else ""
-                title = parts[3].strip() if len(parts) > 3 else fpath.stem
+                title = parts[3].strip() if len(parts) > 3 else raw_fpath.stem
                 aired = parts[4].strip() if len(parts) > 4 else ""
                 page_url = parts[5].strip() if len(parts) > 5 else task["url"]
+
+                clean_stem = raw_fpath.stem.split("__YTID__", 1)[0].strip() or title or "未命名视频"
+                fpath = raw_fpath
+                if raw_fpath.exists():
+                    target_path = unique_dest_path(raw_fpath.parent, clean_stem, raw_fpath.suffix)
+                    fpath = move_with_sidecars(raw_fpath, target_path)
+                    # yt-dlp 会保留原 __YTID__ 缩略图名，确保同 stem .jpg 配对
+                    old_jpg = raw_fpath.with_suffix(".jpg")
+                    if old_jpg.exists() and not fpath.with_suffix(".jpg").exists():
+                        old_jpg.replace(fpath.with_suffix(".jpg"))
+
                 downloaded_cnt += 1
                 write_video_nfo(
                     fpath,
@@ -351,6 +381,7 @@ def _run_task(task: Dict[str, Any]) -> Tuple[int, int, str]:
                     platform="B站" if task["platform"] == "bilibili" else "YouTube",
                     source_url=page_url,
                 )
+                fpath = consolidate_same_title(fpath.parent, clean_stem, track_file=fpath) or fpath
                 append_log("INFO", f"已落盘: {fpath.name}")
             continue
 
@@ -365,14 +396,34 @@ def _run_task(task: Dict[str, Any]) -> Tuple[int, int, str]:
             continue
 
         append_log("TASK", line)
-        if "Sign in" in line or "412" in line or "403" in line or "风控" in line:
+        low = line.lower()
+        if "cookies are no longer valid" in low or "rotated in the browser" in low:
+            cookie_rotated = True
+        elif "Sign in" in line or "412" in line or "403" in line or "风控" in line:
             note = "可能触发风控或需更新 Cookie"
 
     rc = proc.wait()
     with ACTIVE_PROC_LOCK:
         ACTIVE_PROC = None
     if ACTIVE_ABORTED:
-        return -1, downloaded_cnt, "已被用户手动中止"
+        return -1, downloaded_cnt, "已被用户手动中止", used_cookie, cookie_rotated
+    return rc, downloaded_cnt, note, used_cookie, cookie_rotated
+
+
+def _run_task(task: Dict[str, Any]) -> Tuple[int, int, str]:
+    global ACTIVE_ABORTED
+    ACTIVE_ABORTED = False
+    rc, downloaded_cnt, note, used_cookie, cookie_rotated = _run_ytdlp_once(task, skip_cookies=False)
+    if cookie_rotated and task["platform"] == "youtube":
+        mark_cookie_rotated("youtube")
+        append_log(
+            "WARN",
+            "检测到 YouTube Cookie 已被浏览器安全轮换失效，已自动标记跳过；后续公开视频将自动免 Cookie 下载（如需会员/受限视频，请用无痕窗口登录导出后立即关闭无痕窗口）",
+        )
+        if used_cookie and rc != 0 and downloaded_cnt == 0 and not ACTIVE_ABORTED:
+            append_log("INFO", "正自动切换免 Cookie 模式重试该 YouTube 任务...")
+            rc2, cnt2, note2, _, _ = _run_ytdlp_once(task, skip_cookies=True)
+            return rc2, cnt2, note2 or ("完成（已自动回退免 Cookie）" if rc2 == 0 else "")
     return rc, downloaded_cnt, note
 
 

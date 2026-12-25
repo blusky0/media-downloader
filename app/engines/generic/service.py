@@ -15,6 +15,8 @@ from urllib.parse import urlparse
 import httpx
 
 from app.core.config import GENERIC_DOWNLOAD_DIR, MD_CONFIG_DIR, MEDIA_BASE_DIR, load_global_settings
+from app.core.cookiecloud import mark_cookie_rotated, resolve_cookie_file_for_url
+from app.core.media_meta import consolidate_same_title, move_with_sidecars, unique_dest_path
 
 DB_PATH = MD_CONFIG_DIR / "generic.db"
 _LOCK = threading.Lock()
@@ -319,7 +321,7 @@ class GenericDownloadManager:
                 cmd.append("--use-system-proxy=false")
             if referer:
                 cmd.extend(["--header", f"Referer: {referer}"])
-            rc = await self._stream_proc(tid, cmd)
+            rc, _ = await self._stream_proc(tid, cmd)
             shutil.rmtree(tmp_dir, ignore_errors=True)
             if rc == 0:
                 target = out_dir / f"{base_name}.mp4"
@@ -350,25 +352,47 @@ class GenericDownloadManager:
         out_dir: Path,
         no_playlist: bool = True,
     ) -> None:
-        cmd = [
+        base_cmd = [
             "yt-dlp", "--newline", "--no-warnings",
             "-P", str(out_dir),
-            "-o", "%(title).90s [%(id)s].%(ext)s",
+            "-o", "%(title).85B__GENID__%(id)s.%(ext)s",
+            "--print", "after_move:AFTER_MOVE\t%(filepath)s\t%(title|)s",
         ]
         if no_playlist:
-            cmd.append("--no-playlist")
+            base_cmd.append("--no-playlist")
         if mode == "audio":
-            cmd.extend(["-x", "--audio-format", "mp3"])
+            base_cmd.extend(["-x", "--audio-format", "mp3"])
         if proxy_url:
-            cmd.extend(["--proxy", proxy_url])
+            base_cmd.extend(["--proxy", proxy_url])
         if referer:
-            cmd.extend(["--referer", referer])
+            base_cmd.extend(["--referer", referer])
+
+        cookie_file = resolve_cookie_file_for_url(url)
+        cmd = list(base_cmd)
+        if cookie_file is not None:
+            cmd.extend(["--cookies", str(cookie_file)])
         cmd.append(url)
-        rc = await self._stream_proc(tid, cmd)
+        rc, tail_text = await self._stream_proc(tid, cmd)
+        low_tail = tail_text.lower()
+        if "cookies are no longer valid" in low_tail or "rotated in the browser" in low_tail:
+            if "youtube.com" in url.lower() or "youtu.be" in url.lower():
+                mark_cookie_rotated("youtube")
+            if cookie_file is not None and rc != 0:
+                rc, tail_text = await self._stream_proc(tid, [*base_cmd, url])
         if rc != 0:
             raise RuntimeError(f"yt-dlp 退出码 {rc}")
+        for ln in tail_text.splitlines():
+            if ln.startswith("AFTER_MOVE\t"):
+                parts = ln.split("\t")
+                raw_p = Path(parts[1].strip())
+                if raw_p.exists():
+                    clean_stem = raw_p.stem.split("__GENID__", 1)[0].strip() or (parts[2].strip() if len(parts) > 2 else raw_p.stem)
+                    dst = unique_dest_path(raw_p.parent, clean_stem, raw_p.suffix)
+                    final_p = move_with_sidecars(raw_p, dst)
+                    final_p = consolidate_same_title(final_p.parent, clean_stem, track_file=final_p) or final_p
+                    update_task(tid, file_path=str(final_p), file_size=final_p.stat().st_size)
 
-    async def _stream_proc(self, tid: int, cmd: list[str]) -> int:
+    async def _stream_proc(self, tid: int, cmd: list[str]) -> tuple[int, str]:
         env = dict(os.environ)
         for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
             env.pop(k, None)
@@ -380,6 +404,7 @@ class GenericDownloadManager:
         )
         self._procs[tid] = proc
         lines: list[str] = []
+        extra_meta: list[str] = []
         assert proc.stdout is not None
         while True:
             raw = await proc.stdout.readline()
@@ -387,6 +412,9 @@ class GenericDownloadManager:
                 break
             line = raw.decode("utf-8", errors="replace").strip()
             if not line:
+                continue
+            if line.startswith("AFTER_MOVE\t"):
+                extra_meta.append(line)
                 continue
             lines.append(line)
             if len(lines) > 12:
@@ -404,4 +432,4 @@ class GenericDownloadManager:
             if ms:
                 fields["speed"] = ms.group(1)
             update_task(tid, **fields)
-        return await proc.wait()
+        return await proc.wait(), "\n".join([*lines, *extra_meta])

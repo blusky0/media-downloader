@@ -15,6 +15,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import GDL_CONFIG_DIR, GDL_DOWNLOAD_DIR, load_global_settings
+from app.core.media_meta import (
+    consolidate_same_title,
+    format_date_ymd,
+    move_with_sidecars,
+    sanitize_name,
+    unique_dest_path,
+)
 
 CONFIG_DIR = GDL_CONFIG_DIR
 DOWNLOAD_DIR = GDL_DOWNLOAD_DIR
@@ -200,8 +207,8 @@ def _default_gdl_config() -> Dict[str, Any]:
                 "image-filter": "extension in ('mp4', 'm4v', 'mkv', 'webm', 'mov', 'ts')",
                 "directory": ["{user[name]}"],
                 "filename": {
-                    "content": "{content[:45]!t}_{date:%Y%m%d}_{tweet_id}_{num}.{extension}",
-                    "": "{date:%Y%m%d}_{tweet_id}_{num}.{extension}",
+                    "content": "{content[:48]!t}___XID___{date:%Y-%m-%d}___{tweet_id}___{num}.{extension}",
+                    "": "{date:%Y-%m-%d}___XID___{date:%Y-%m-%d}___{tweet_id}___{num}.{extension}",
                 },
                 "postprocessors": [],
                 "sleep": "2.0-4.0",
@@ -269,6 +276,14 @@ def ensure_gdl_config() -> None:
                 changed = True
             if str(tw.get("archive") or "") in {"", "/config/twitter-archive.sqlite3"}:
                 tw["archive"] = str(CONFIG_DIR / "twitter-archive.sqlite3")
+                changed = True
+            cur_fn = tw.get("filename")
+            old_content_tpl = "{content[:45]!t}_{date:%Y%m%d}_{tweet_id}_{num}.{extension}"
+            if isinstance(cur_fn, dict) and cur_fn.get("content") == old_content_tpl:
+                tw["filename"] = {
+                    "content": "{content[:48]!t}___XID___{date:%Y-%m-%d}___{tweet_id}___{num}.{extension}",
+                    "": "{date:%Y-%m-%d}___XID___{date:%Y-%m-%d}___{tweet_id}___{num}.{extension}",
+                }
                 changed = True
     out = data.setdefault("output", {})
     if isinstance(out, dict):
@@ -525,8 +540,24 @@ def _run_subprocess_task(task: Dict[str, Any]) -> Tuple[int, int, str]:
         if re.search(r"\.(mp4|m4v|mkv|webm|mov|ts|mp3|m4a|jpg|png)$", line, re.IGNORECASE) and not line.startswith(("#", "[warning]", "[error]")):
             if "already exists" not in line and "Skipping" not in line:
                 downloaded_count += 1
+                raw_p = Path(line.strip())
+                if raw_p.exists() and raw_p.is_file() and "___XID___" in raw_p.stem:
+                    parts = raw_p.stem.split("___XID___", 1)
+                    title_part = parts[0].strip()
+                    meta_part = parts[1] if len(parts) > 1 else ""
+                    date_seg = meta_part.split("___", 1)[0].strip() if meta_part else ""
+                    clean_stem = sanitize_name(title_part, max_len=75, fallback=format_date_ymd(date_seg))
+                    if not title_part or re.fullmatch(r"\d{4}-\d{2}-\d{2}", title_part):
+                        clean_stem = format_date_ymd(date_seg)
+                    dst = unique_dest_path(raw_p.parent, clean_stem, raw_p.suffix, fallback_date=format_date_ymd(date_seg))
+                    moved = move_with_sidecars(raw_p, dst)
+                    consolidate_same_title(moved.parent, clean_stem)
         if "AuthRequired" in line or "suspended" in line.lower():
             note = "账号认证或状态受限，请检查 Cookie"
+        elif "NotFoundError" in line or "could not be found" in line.lower():
+            note = "未找到该 X 用户或内容不存在（请检查链接或 @用户名）"
+        elif "429" in line or "rate limit" in line.lower():
+            note = "触发 X 限流 (429)，建议稍后重试"
 
     rc = proc.wait()
     with ACTIVE_PROC_LOCK:
@@ -602,10 +633,15 @@ def _worker_loop() -> None:
                     else:
                         QUEUE_STATE["initialized_creators"][c_key]["last_sync_at"] = now_str()
                 status = "done" if rc == 0 else ("aborted" if rc == -1 else "failed")
+                final_note = (
+                    f"完成（新增 {dl_cnt} 个，耗时 {elapsed}s）"
+                    if rc == 0
+                    else (note or ("已中止" if rc == -1 else f"退出码 {rc}"))
+                )
                 finished = dict(
                     task, finished_at=now_str(), elapsed_sec=elapsed,
                     files_downloaded=dl_cnt, exit_code=rc, status=status,
-                    note=note or (f"完成（新增 {dl_cnt} 个，耗时 {elapsed}s）" if rc == 0 else ("已中止" if rc == -1 else f"退出码 {rc}")),
+                    note=final_note,
                 )
                 QUEUE_STATE["history"].insert(0, finished)
                 QUEUE_STATE["history"] = QUEUE_STATE["history"][:80]

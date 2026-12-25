@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.core.config import PODCAST_CONFIG_DIR, get_podcast_download_dir, load_global_settings
-from app.core.cookiecloud import NETSCAPE_TARGET_SPECS
+from app.core.cookiecloud import resolve_cookie_file_for_url
 from app.core.media_meta import (
     append_engine_log,
     get_dir_storage_stats,
@@ -293,15 +293,9 @@ def _run_ytdlp_audio(task: Dict[str, Any]) -> Tuple[bool, str]:
         "-o",
         out_tpl,
     ]
-    low = url.lower()
-    if "bilibili.com" in low or "b23.tv" in low:
-        ck = NETSCAPE_TARGET_SPECS["bilibili"]["cookie_file"]
-        if ck.exists():
-            cmd.extend(["--cookies", str(ck)])
-    elif "youtube.com" in low or "youtu.be" in low:
-        ck = NETSCAPE_TARGET_SPECS["youtube"]["cookie_file"]
-        if ck.exists():
-            cmd.extend(["--cookies", str(ck)])
+    ck = resolve_cookie_file_for_url(url)
+    if ck is not None:
+        cmd.extend(["--cookies", str(ck)])
 
     env = os.environ.copy()
     if use_proxy and proxy_url:
