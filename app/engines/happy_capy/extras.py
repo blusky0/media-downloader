@@ -198,13 +198,29 @@ async def _fetch_huangguo_html(
     raise RuntimeError(f"黄果镜像站访问失败: {last_err or '无可用线路'}")
 
 
+def _slice_search_results_html(raw_html: str) -> str:
+    """在黄果搜索页中截取真正的 hg-search-results 区域，避开顶部热搜推荐弹窗污染。"""
+    m = re.search(r'<div\b[^>]*class=["\'][^"\']*hg-search-results[^"\']*["\'][^>]*>', raw_html, re.IGNORECASE)
+    if not m:
+        return raw_html
+    start = m.start()
+    end = len(raw_html)
+    # 截止到页脚或分页后的无关推荐区域
+    tail = re.search(r'<(?:footer)\b|class=["\'][^"\']*(?:hg-footer|hg-site-footer|hg-recommend-section)[^"\']*["\']', raw_html[m.end():], re.IGNORECASE)
+    if tail:
+        end = m.end() + tail.start()
+    return raw_html[start:end]
+
+
 def _parse_huangguo_cards(
     base_url: str,
     origin: str,
     raw_html: str,
     category_title: str,
 ) -> list[dict[str, Any]]:
-    """从黄果 HTML 中提取去重后的视频卡片列表。"""
+    """从黄果 HTML 中提取去重后的视频卡片列表（搜索页自动排除热搜弹窗）。"""
+    if category_title.startswith("搜索:"):
+        raw_html = _slice_search_results_html(raw_html)
     by_id: dict[str, dict[str, Any]] = {}
     for m in _CARD_LINK_RE.finditer(raw_html):
         _, vid, inner = m.group(1), m.group(2), m.group(3)
@@ -321,6 +337,27 @@ async def huangguo_search(
         "items": [],
         "error": str(last_err)[:180] if last_err else None,
     }
+
+
+async def huangguo_get_episode_count(
+    base_url: str,
+    item_id: str,
+    proxy_url: str | None = None,
+) -> int:
+    """读取黄果详情页 HTML 中的真实分集链接数，避免探测不存在的集数触发 502 超时。"""
+    try:
+        _, raw_html = await _fetch_huangguo_html(
+            base_url, f"/video/{item_id}/", timeout=10.0, proxy_url=proxy_url
+        )
+        ep_nums = [
+            int(x)
+            for x in re.findall(rf"/video/{re.escape(str(item_id))}/ep-(\d+)/?", raw_html)
+        ]
+        if ep_nums:
+            return max(max(ep_nums), 1)
+        return 1
+    except Exception:
+        return 0
 
 
 async def huangguo_resolve_stream(

@@ -218,6 +218,39 @@ class DownloadManager:
                 return "m3u8", url
             return "auto", url
 
+    async def _unwrap_playback_json(
+        self,
+        url: str,
+        headers: dict[str, str],
+        proxy_url: str | None = None,
+    ) -> tuple[str, dict[str, str]]:
+        """若地址为后端 /api/v1/playback/ 且返回 JSON，则解包其中的 videoUrl 与 headers。"""
+        if "/api/v1/playback/" not in url:
+            return url, headers
+        kwargs: dict[str, Any] = {
+            "timeout": httpx.Timeout(15.0),
+            "follow_redirects": True,
+            "trust_env": False,
+        }
+        if proxy_url and not ("192.168." in url or "127.0.0.1" in url or "localhost" in url):
+            kwargs["proxy"] = proxy_url
+        try:
+            async with httpx.AsyncClient(**kwargs) as client:
+                resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0", **headers})
+                ct = (resp.headers.get("content-type") or "").lower()
+                if "json" in ct or resp.text.lstrip().startswith("{"):
+                    data = resp.json()
+                    vurl = str(data.get("videoUrl") or data.get("url") or "").strip()
+                    if vurl:
+                        merged_h = dict(headers)
+                        for k, v in (data.get("headers") or {}).items():
+                            if v:
+                                merged_h[str(k)] = str(v)
+                        return vurl, merged_h
+        except Exception:
+            pass
+        return url, headers
+
     async def _download_single_stream(
         self,
         tid: int,
@@ -232,6 +265,7 @@ class DownloadManager:
         """下载单个视频流并返回最终输出文件路径。"""
         out_dir.mkdir(parents=True, exist_ok=True)
         target_mp4 = out_dir / f"{base_name}.mp4"
+        play_url, headers = await self._unwrap_playback_json(play_url, headers, proxy_url or None)
         use_proxy = proxy_url
         if use_proxy and ("192.168." in play_url or "127.0.0.1" in play_url or "localhost" in play_url):
             use_proxy = ""
@@ -286,22 +320,43 @@ class DownloadManager:
             out_dir.mkdir(parents=True, exist_ok=True)
             show_name = sanitize_name(title, 100)
 
-            # 1) 黄果短剧：动态按 ep=1,2,3... 探测全部集数
+            # 1) 黄果短剧：先从详情页获取真实集数，再逐集解析（单集失败自动重试 1 次）
             if provider_id == "huangguo_ai":
                 from urllib.parse import urlparse
+                from .extras import huangguo_get_episode_count
                 episodes: list[dict[str, Any]] = []
                 seen_paths: set[str] = set()
                 update_task(tid, status="resolving", speed="正在探测剧集数...", progress=1)
-                for ep_idx in range(1, 201):
+                expected_total = await huangguo_get_episode_count(
+                    client.base_url, item_id, proxy_url=proxy_url or None
+                )
+                max_ep = expected_total if expected_total > 0 else 200
+                for ep_idx in range(1, max_ep + 1):
                     if tid in self._canceled:
                         return
-                    try:
-                        ep_info = await client.resolve_stream_info(provider_id, item_id, ep_idx)
-                    except FileNotFoundError:
-                        break
-                    except Exception:
-                        if ep_idx == 1:
-                            raise
+                    ep_info: dict[str, Any] | None = None
+                    last_err: Exception | None = None
+                    for attempt in range(2):
+                        try:
+                            ep_info = await client.resolve_stream_info(provider_id, item_id, ep_idx)
+                            break
+                        except FileNotFoundError as exc:
+                            last_err = exc
+                            if attempt == 0 and expected_total > 0 and ep_idx <= expected_total:
+                                await asyncio.sleep(0.8)
+                                continue
+                            break
+                        except Exception as exc:
+                            last_err = exc
+                            if attempt == 0:
+                                await asyncio.sleep(0.8)
+                                continue
+                            break
+                    if ep_info is None:
+                        if ep_idx == 1 and last_err is not None:
+                            raise last_err
+                        if expected_total > 0 and ep_idx < expected_total:
+                            continue
                         break
                     ep_path = urlparse(ep_info["url"]).path
                     if ep_path in seen_paths:

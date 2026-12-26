@@ -36,6 +36,7 @@ from app.core.media_meta import (
     load_json_state,
     move_with_sidecars,
     now_str,
+    sanitize_name,
     save_json_state,
     unique_dest_path,
     write_video_nfo,
@@ -114,7 +115,7 @@ def extract_urls(raw_text: str) -> List[str]:
     return out
 
 
-def classify_target(url: str) -> Tuple[str, str, str, str]:
+def classify_target(url: str, include_playlist: bool = False) -> Tuple[str, str, str, str]:
     """返回 (platform, kind, norm_url, label)。"""
     resolved = _resolve_b23(url.strip())
     parsed = urlparse(resolved)
@@ -126,13 +127,13 @@ def classify_target(url: str) -> Tuple[str, str, str, str]:
         if "space.bilibili.com" in host and m_space:
             uid = m_space.group(1)
             return "bilibili", "channel", f"https://space.bilibili.com/{uid}/upload/video", f"B站 UP主 #{uid}"
-        if "playlist" in path or "medialist" in path:
+        if "playlist" in path or "medialist" in path or "/lists/" in path:
             return "bilibili", "playlist", resolved, f"B站合集 {path[-16:]}"
         m_bv = re.search(r"/(BV[0-9A-Za-z]+|av\d+)", path, re.IGNORECASE)
         if m_bv:
             vid = m_bv.group(1)
             qs = parse_qs(parsed.query)
-            suffix = f"?p={qs['p'][0]}" if "p" in qs else ""
+            suffix = "" if include_playlist else (f"?p={qs['p'][0]}" if "p" in qs else "")
             return "bilibili", "video", f"https://www.bilibili.com/video/{vid}{suffix}", f"B站 {vid}"
         return "bilibili", "video", resolved, f"B站 {path.rsplit('/', 1)[-1] or '视频'}"
 
@@ -140,10 +141,12 @@ def classify_target(url: str) -> Tuple[str, str, str, str]:
         qs = parse_qs(parsed.query)
         if "youtu.be" in host:
             vid = path.lstrip("/")
+            if include_playlist and "list" in qs:
+                return "youtube", "playlist", f"https://www.youtube.com/playlist?list={qs['list'][0]}", f"YT 列表 {qs['list'][0][:12]}"
             return "youtube", "video", f"https://www.youtube.com/watch?v={vid}", f"YT #{vid}"
         if path.startswith("/watch") and "v" in qs:
-            if "list" in qs and not qs["v"][0]:
-                return "youtube", "playlist", resolved, f"YT 列表 {qs['list'][0][:12]}"
+            if "list" in qs and (not qs["v"][0] or include_playlist):
+                return "youtube", "playlist", f"https://www.youtube.com/playlist?list={qs['list'][0]}", f"YT 列表 {qs['list'][0][:12]}"
             return "youtube", "video", f"https://www.youtube.com/watch?v={qs['v'][0]}", f"YT #{qs['v'][0]}"
         if path.startswith("/playlist") and "list" in qs:
             return "youtube", "playlist", f"https://www.youtube.com/playlist?list={qs['list'][0]}", f"YT 列表 {qs['list'][0][:12]}"
@@ -196,6 +199,7 @@ def enqueue_inputs(
     subtitles: bool = True,
     limit: int = 20,
     use_proxy: Optional[bool] = None,
+    include_playlist: bool = False,
     source: str = "manual",
 ) -> Dict[str, Any]:
     urls = extract_urls(raw_text)
@@ -207,18 +211,20 @@ def enqueue_inputs(
     lim = max(1, min(int(limit or 20), 500))
     qual = quality if quality in {"best", "1080p", "720p"} else "best"
     md = mode if mode in {"auto", "full"} else "auto"
+    want_playlist = bool(include_playlist) or (md == "full")
 
     with STATE_LOCK:
-        existing = {t["url"] for t in QUEUE_STATE["pending"]}
+        existing = {(t["url"], bool(t.get("include_playlist"))) for t in QUEUE_STATE["pending"]}
         if QUEUE_STATE.get("current"):
-            existing.add(QUEUE_STATE["current"]["url"])
+            c = QUEUE_STATE["current"]
+            existing.add((c["url"], bool(c.get("include_playlist"))))
         for raw_u in urls:
             try:
-                plat, kind, norm_url, label = classify_target(raw_u)
+                plat, kind, norm_url, label = classify_target(raw_u, include_playlist=want_playlist)
             except Exception:
                 skipped += 1
                 continue
-            if norm_url in existing:
+            if (norm_url, want_playlist) in existing:
                 skipped += 1
                 continue
             proxy_flag = (plat == "youtube") if use_proxy is None else bool(use_proxy)
@@ -228,12 +234,13 @@ def enqueue_inputs(
                 "orig_url": raw_u,
                 "platform": plat,
                 "kind": kind,
-                "label": label,
+                "label": f"{label} (整套)" if (want_playlist and kind == "video") else label,
                 "mode": md,
                 "quality": qual,
                 "subtitles": bool(subtitles),
                 "limit": lim,
                 "use_proxy": proxy_flag,
+                "include_playlist": want_playlist,
                 "source": source,
                 "status": "pending",
                 "progress": 0.0,
@@ -241,7 +248,7 @@ def enqueue_inputs(
                 "added_at": now_str(),
             }
             QUEUE_STATE["pending"].append(item)
-            existing.add(norm_url)
+            existing.add((norm_url, want_playlist))
             added_items.append(item)
         _save_queue()
 
@@ -251,7 +258,51 @@ def enqueue_inputs(
     return {"added": len(added_items), "skipped": skipped, "items": added_items}
 
 
-def _build_ytdlp_cmd(task: Dict[str, Any], skip_cookies: bool = False) -> Tuple[List[str], Dict[str, str], bool]:
+def _inspect_bili_collection(url: str) -> Tuple[str, str, List[str]]:
+    """探测 B站 BV 链接属于单集、多P(multipart)还是合集(ugc_season)。
+    返回 (collection_type, collection_title, ep_urls)。
+    """
+    m = re.search(r"/(BV[0-9A-Za-z]+)", url, re.IGNORECASE)
+    if not m:
+        return "single", "", []
+    bvid = m.group(1)
+    try:
+        with httpx.Client(timeout=8.0, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"}) as cli:
+            r = cli.get(f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}")
+            data = (r.json() or {}).get("data") or {}
+    except Exception as exc:
+        append_log("WARN", f"探测 B站分P/合集信息异常 ({bvid}): {exc}，将回退 yt-dlp 自动识别")
+        return "single", "", []
+
+    ugc = data.get("ugc_season")
+    if isinstance(ugc, dict):
+        ep_urls: List[str] = []
+        seen_bv: set[str] = set()
+        for sec in ugc.get("sections") or []:
+            for ep in sec.get("episodes") or []:
+                ebv = str(ep.get("bvid") or "").strip()
+                if ebv and ebv not in seen_bv:
+                    seen_bv.add(ebv)
+                    ep_urls.append(f"https://www.bilibili.com/video/{ebv}")
+        if len(ep_urls) > 1:
+            stitle = sanitize_name(str(ugc.get("title") or data.get("title") or "B站合集"), max_len=65, fallback="B站合集")
+            return "season", stitle, ep_urls
+
+    videos_cnt = int(data.get("videos") or len(data.get("pages") or []) or 1)
+    if videos_cnt > 1:
+        ptitle = sanitize_name(str(data.get("title") or "B站分P合集"), max_len=65, fallback="B站分P合集")
+        return "multipart", ptitle, []
+
+    return "single", "", []
+
+
+def _build_ytdlp_cmd(
+    task: Dict[str, Any],
+    skip_cookies: bool = False,
+    target_url: Optional[str] = None,
+    collection_dir: str = "",
+    force_no_playlist: Optional[bool] = None,
+) -> Tuple[List[str], Dict[str, str], bool]:
     plat = task["platform"]
     kind = task["kind"]
     mode = task.get("mode", "auto")
@@ -259,17 +310,20 @@ def _build_ytdlp_cmd(task: Dict[str, Any], skip_cookies: bool = False) -> Tuple[
     subtitles = bool(task.get("subtitles", True))
     limit = int(task.get("limit") or 20)
     use_proxy = bool(task.get("use_proxy", plat == "youtube"))
+    want_playlist = bool(task.get("include_playlist")) or (mode == "full")
 
     settings = load_global_settings(include_secrets=True)
     proxy_url = str(settings.get("proxy_url") or "").strip()
 
     sub_root = BILI_DOWNLOAD_DIR if plat == "bilibili" else YT_DOWNLOAD_DIR
     sub_root.mkdir(parents=True, exist_ok=True)
-    out_tpl = str(
-        sub_root
-        / "%(uploader,channel|未知作者).60B"
-        / "%(title).85B__YTID__%(id)s.%(ext)s"
-    )
+    safe_col = sanitize_name(collection_dir, max_len=65, fallback="") if collection_dir else ""
+    if safe_col:
+        out_tpl = str(sub_root / "%(uploader,channel|未知作者).60B" / safe_col / "%(title).85B__YTID__%(id)s.%(ext)s")
+    elif kind == "playlist":
+        out_tpl = str(sub_root / "%(uploader,channel|未知作者).60B" / "%(playlist_title,title|合集).65B" / "%(title).85B__YTID__%(id)s.%(ext)s")
+    else:
+        out_tpl = str(sub_root / "%(uploader,channel|未知作者).60B" / "%(title).85B__YTID__%(id)s.%(ext)s")
 
     fmt_map = {
         "best": "bv*+ba/b",
@@ -290,7 +344,7 @@ def _build_ytdlp_cmd(task: Dict[str, Any], skip_cookies: bool = False) -> Tuple[
         "--convert-thumbnails",
         "jpg",
         "--print",
-        "after_move:AFTER_MOVE\t%(filepath)s\t%(uploader,channel|)s\t%(title|)s\t%(upload_date|)s\t%(webpage_url|)s",
+        "after_move:AFTER_MOVE\t%(filepath)s\t%(uploader,channel|)s\t%(title|)s\t%(upload_date|)s\t%(webpage_url|)s\t%(playlist_title|)s\t%(n_entries|1)s",
         "-o",
         out_tpl,
     ]
@@ -308,10 +362,11 @@ def _build_ytdlp_cmd(task: Dict[str, Any], skip_cookies: bool = False) -> Tuple[
     archive_file = BILI_ARCHIVE_FILE if plat == "bilibili" else YT_ARCHIVE_FILE
     cmd.extend(["--download-archive", str(archive_file)])
 
-    if kind in {"channel", "playlist"} and mode != "full":
-        cmd.extend(["--playlist-end", str(limit)])
-    elif kind == "video":
+    no_pl = force_no_playlist if force_no_playlist is not None else (kind == "video" and not want_playlist)
+    if no_pl:
         cmd.append("--no-playlist")
+    elif mode != "full":
+        cmd.extend(["--playlist-end", str(limit)])
 
     env = os.environ.copy()
     if use_proxy and proxy_url:
@@ -320,16 +375,29 @@ def _build_ytdlp_cmd(task: Dict[str, Any], skip_cookies: bool = False) -> Tuple[
         for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
             env.pop(k, None)
 
-    cmd.append(task["url"])
+    cmd.append(target_url or task["url"])
     return cmd, env, used_cookie
 
 
-def _run_ytdlp_once(task: Dict[str, Any], skip_cookies: bool = False) -> Tuple[int, int, str, bool, bool]:
+def _run_ytdlp_once(
+    task: Dict[str, Any],
+    skip_cookies: bool = False,
+    target_url: Optional[str] = None,
+    collection_dir: str = "",
+    force_no_playlist: Optional[bool] = None,
+) -> Tuple[int, int, str, bool, bool]:
     global ACTIVE_PROC, ACTIVE_ABORTED
-    cmd, env, used_cookie = _build_ytdlp_cmd(task, skip_cookies=skip_cookies)
+    run_u = target_url or task["url"]
+    cmd, env, used_cookie = _build_ytdlp_cmd(
+        task,
+        skip_cookies=skip_cookies,
+        target_url=run_u,
+        collection_dir=collection_dir,
+        force_no_playlist=force_no_playlist,
+    )
     append_log(
         "INFO",
-        f"执行任务 [{task['label']}] ({'免Cookie' if not used_cookie else '带Cookie'}) -> {' '.join(cmd[:8])} ... {task['url']}",
+        f"执行任务 [{task['label']}] ({'免Cookie' if not used_cookie else '带Cookie'}) -> {' '.join(cmd[:8])} ... {run_u}",
     )
 
     downloaded_cnt = 0
@@ -358,14 +426,39 @@ def _run_ytdlp_once(task: Dict[str, Any], skip_cookies: bool = False) -> Tuple[i
             if len(parts) >= 2:
                 raw_fpath = Path(parts[1].strip())
                 creator = parts[2].strip() if len(parts) > 2 else ""
-                title = parts[3].strip() if len(parts) > 3 else raw_fpath.stem
+                title = parts[3].strip() if len(parts) > 3 else ""
                 aired = parts[4].strip() if len(parts) > 4 else ""
                 page_url = parts[5].strip() if len(parts) > 5 else task["url"]
+                pl_title = parts[6].strip() if len(parts) > 6 else ""
+                n_entries_raw = parts[7].strip() if len(parts) > 7 else "1"
+                try:
+                    n_entries = int(n_entries_raw)
+                except Exception:
+                    n_entries = 1
 
-                clean_stem = raw_fpath.stem.split("__YTID__", 1)[0].strip() or title or "未命名视频"
+                want_pl = bool(task.get("include_playlist")) or (task.get("mode") == "full")
+                effective_col = (collection_dir or "").strip()
+                if not effective_col and want_pl and n_entries > 1 and pl_title:
+                    effective_col = pl_title
+                safe_col_dir = sanitize_name(effective_col, max_len=65, fallback="") if effective_col else ""
+
+                # 优先使用 yt-dlp 返回的完整原始标题，避免临时文件名 %(title).85B 按字节截断导致丢失分集后缀
+                full_title = (title or "").strip() or raw_fpath.stem.split("__YTID__", 1)[0].strip() or "未命名视频"
+                # 归入合集子目录时，先剥离冗余的母合集前缀再做长度规整
+                clean_stem = full_title
+                for pref in (effective_col.strip(), safe_col_dir):
+                    if pref and clean_stem.startswith(pref) and len(clean_stem) > len(pref) + 2:
+                        trimmed = clean_stem[len(pref):].lstrip(" _-｜|·:：")
+                        if trimmed:
+                            clean_stem = trimmed
+                            break
+
                 fpath = raw_fpath
                 if raw_fpath.exists():
-                    target_path = unique_dest_path(raw_fpath.parent, clean_stem, raw_fpath.suffix)
+                    dest_dir = raw_fpath.parent
+                    if safe_col_dir and dest_dir.name != safe_col_dir:
+                        dest_dir = dest_dir / safe_col_dir
+                    target_path = unique_dest_path(dest_dir, clean_stem, raw_fpath.suffix)
                     fpath = move_with_sidecars(raw_fpath, target_path)
                     # yt-dlp 会保留原 __YTID__ 缩略图名，确保同 stem .jpg 配对
                     old_jpg = raw_fpath.with_suffix(".jpg")
@@ -375,7 +468,7 @@ def _run_ytdlp_once(task: Dict[str, Any], skip_cookies: bool = False) -> Tuple[i
                 downloaded_cnt += 1
                 write_video_nfo(
                     fpath,
-                    title=title,
+                    title=clean_stem if safe_col_dir else (title or clean_stem),
                     creator=creator,
                     aired=aired,
                     platform="B站" if task["platform"] == "bilibili" else "YouTube",
@@ -413,7 +506,42 @@ def _run_ytdlp_once(task: Dict[str, Any], skip_cookies: bool = False) -> Tuple[i
 def _run_task(task: Dict[str, Any]) -> Tuple[int, int, str]:
     global ACTIVE_ABORTED
     ACTIVE_ABORTED = False
-    rc, downloaded_cnt, note, used_cookie, cookie_rotated = _run_ytdlp_once(task, skip_cookies=False)
+    want_playlist = bool(task.get("include_playlist")) or (task.get("mode") == "full")
+    collection_dir = ""
+    force_no_playlist: Optional[bool] = None
+
+    if task["platform"] == "bilibili" and task.get("kind") == "video" and want_playlist:
+        col_type, col_title, ep_urls = _inspect_bili_collection(task["url"])
+        if col_type == "season" and ep_urls:
+            limit = int(task.get("limit") or 20)
+            targets = ep_urls if task.get("mode") == "full" else ep_urls[:limit]
+            append_log("INFO", f"识别到 B站合集「{col_title}」（共 {len(ep_urls)} 集，本次拉取 {len(targets)} 集）")
+            total_dl = 0
+            last_rc = 0
+            last_note = ""
+            for idx, ep_u in enumerate(targets, 1):
+                if ACTIVE_ABORTED:
+                    return -1, total_dl, "已被用户手动中止"
+                with STATE_LOCK:
+                    if QUEUE_STATE.get("current") and QUEUE_STATE["current"]["id"] == task["id"]:
+                        QUEUE_STATE["current"]["note"] = f"合集 [{idx}/{len(targets)}] 下载中"
+                rc, cnt, note, _, _ = _run_ytdlp_once(
+                    task, skip_cookies=False, target_url=ep_u, collection_dir=col_title, force_no_playlist=True,
+                )
+                total_dl += cnt
+                if rc != 0:
+                    last_rc = rc
+                    if note:
+                        last_note = note
+            return last_rc, total_dl, last_note or f"完成合集《{col_title}》（新增 {total_dl} 集）"
+        elif col_type == "multipart":
+            collection_dir = col_title
+            force_no_playlist = False
+            append_log("INFO", f"识别到 B站多P视频「{col_title}」，将自动归入合集子目录")
+
+    rc, downloaded_cnt, note, used_cookie, cookie_rotated = _run_ytdlp_once(
+        task, skip_cookies=False, collection_dir=collection_dir, force_no_playlist=force_no_playlist,
+    )
     if cookie_rotated and task["platform"] == "youtube":
         mark_cookie_rotated("youtube")
         append_log(
@@ -422,7 +550,9 @@ def _run_task(task: Dict[str, Any]) -> Tuple[int, int, str]:
         )
         if used_cookie and rc != 0 and downloaded_cnt == 0 and not ACTIVE_ABORTED:
             append_log("INFO", "正自动切换免 Cookie 模式重试该 YouTube 任务...")
-            rc2, cnt2, note2, _, _ = _run_ytdlp_once(task, skip_cookies=True)
+            rc2, cnt2, note2, _, _ = _run_ytdlp_once(
+                task, skip_cookies=True, collection_dir=collection_dir, force_no_playlist=force_no_playlist,
+            )
             return rc2, cnt2, note2 or ("完成（已自动回退免 Cookie）" if rc2 == 0 else "")
     return rc, downloaded_cnt, note
 
@@ -447,6 +577,7 @@ def trigger_subscriptions_sync(reason: str = "定时追更") -> int:
             subtitles=s.get("subtitles", True),
             limit=int(s.get("limit") or 20),
             use_proxy=s.get("use_proxy"),
+            include_playlist=bool(s.get("include_playlist", False)),
             source=reason,
         )
         total_added += int(res.get("added") or 0)

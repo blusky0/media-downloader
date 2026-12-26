@@ -21,6 +21,7 @@ class VsAddReq(BaseModel):
     subtitles: bool = True
     limit: int = 20
     use_proxy: bool | None = None
+    include_playlist: bool = False
 
 
 class VsSubAddReq(BaseModel):
@@ -30,6 +31,7 @@ class VsSubAddReq(BaseModel):
     subtitles: bool = True
     limit: int = 20
     use_proxy: bool | None = None
+    include_playlist: bool = False
     run_now: bool = True
 
 
@@ -67,6 +69,7 @@ async def queue_add(req: VsAddReq) -> dict[str, Any]:
         subtitles=req.subtitles,
         limit=req.limit,
         use_proxy=req.use_proxy,
+        include_playlist=req.include_playlist,
         source="manual",
     )
     if res["added"] == 0 and res["skipped"] == 0:
@@ -100,7 +103,7 @@ async def subs_add(req: VsSubAddReq) -> dict[str, Any]:
     added = []
     for raw_u in urls:
         try:
-            plat, _, norm_url, default_label = svc.classify_target(raw_u)
+            plat, _, norm_url, default_label = svc.classify_target(raw_u, include_playlist=req.include_playlist)
         except Exception:
             continue
         with svc.STATE_LOCK:
@@ -115,6 +118,7 @@ async def subs_add(req: VsSubAddReq) -> dict[str, Any]:
                 "subtitles": bool(req.subtitles),
                 "limit": max(1, min(int(req.limit or 20), 500)),
                 "use_proxy": (plat == "youtube") if req.use_proxy is None else bool(req.use_proxy),
+                "include_playlist": bool(req.include_playlist),
                 "enabled": True,
                 "added_at": svc.now_str(),
             }
@@ -132,6 +136,7 @@ async def subs_add(req: VsSubAddReq) -> dict[str, Any]:
                 subtitles=item["subtitles"],
                 limit=item["limit"],
                 use_proxy=item["use_proxy"],
+                include_playlist=bool(item.get("include_playlist")),
                 source="subscription",
             )
     return {"success": True, "added": len(added)}

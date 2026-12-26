@@ -121,7 +121,7 @@
     <div class="two-col">
       <div class="card">
         <h3>添加 B站 / YouTube 视频、合集或 UP 主</h3>
-        <textarea id="vsUrls" rows="4" placeholder="支持粘贴 B站分享文案、b23.tv、space.bilibili.com/UID、YouTube 视频/播放列表/@频道链接..."></textarea>
+        <textarea id="vsUrls" rows="4" placeholder="支持粘贴 B站视频/分P/合集、b23.tv、space.bilibili.com/UID、YouTube 视频/播放列表/@频道..."></textarea>
         <div class="row-between" style="margin-top:8px;flex-wrap:wrap;gap:6px">
           <div class="row-gap" style="flex-wrap:wrap">
             <select id="vsQuality">
@@ -130,15 +130,16 @@
               <option value="720p">限制 720P</option>
             </select>
             <select id="vsMode">
-              <option value="auto">智能增量（频道最新 N 期）</option>
-              <option value="full">全量扫描</option>
+              <option value="auto">智能增量（最新 N 条）</option>
+              <option value="full">全量扫描（整套合集）</option>
             </select>
-            <input id="vsLimit" type="number" min="1" max="500" value="20" style="width:74px" title="单次追更上限" />
+            <input id="vsLimit" type="number" min="1" max="500" value="20" style="width:74px" title="智能增量模式下的最大集数" />
             <select id="vsProxyMode">
               <option value="auto">代理自动（YT走代理/B站直连）</option>
               <option value="true">强制走代理</option>
               <option value="false">强制直连</option>
             </select>
+            <label class="check-label"><input type="checkbox" id="vsIncludePlaylist" /> 下载整套分P / 合集</label>
             <label class="check-label"><input type="checkbox" id="vsSubs" checked /> 下载中英字幕</label>
           </div>
           <button id="vsAddBtn" class="btn btn-primary">加入队列</button>

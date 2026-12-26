@@ -59,7 +59,7 @@ function formatLogsNewestFirst(raw) {
 const UI_STATE_KEY = "md_ui_state_v1";
 const PERSIST_FIELD_IDS = [
   "hcProviderFilter", "hcHideBad", "hcRangeCount", "hcSearchScope", "hcSearchKw",
-  "vsUrls", "vsQuality", "vsMode", "vsLimit", "vsProxyMode", "vsSubs", "vsSubUrl", "vsSubLabel",
+  "vsUrls", "vsQuality", "vsMode", "vsLimit", "vsProxyMode", "vsIncludePlaylist", "vsSubs", "vsSubUrl", "vsSubLabel",
   "podUrls", "podBookName", "podFormat", "podLimit", "podSubUrl", "podSubBook",
   "wbUrls", "wbFilter", "wbMode", "wbLimit", "wbSubUrl", "wbSubFilter", "wbSubLabel",
   "tgTargetInput", "tgMediaFilter", "tgLimit", "tgSubTarget", "tgSubFilter", "tgSubLabel", "tgProxyOverride",
@@ -845,14 +845,23 @@ function bindEvents() {
   };
 
   // B站 / YouTube
+  if ($("vsMode") && $("vsIncludePlaylist")) {
+    $("vsMode").addEventListener("change", () => {
+      if ($("vsMode").value === "full") {
+        $("vsIncludePlaylist").checked = true;
+        saveUiState();
+      }
+    });
+  }
   $("vsAddBtn").onclick = async () => {
     const btn = $("vsAddBtn"); btn.disabled = true;
     try {
       const pm = $("vsProxyMode").value;
       const useProxy = pm === "auto" ? null : (pm === "true");
+      const includePlaylist = Boolean($("vsIncludePlaylist")?.checked) || $("vsMode").value === "full";
       const r = await api(`${VS_API}/queue/add`, {
         method: "POST",
-        body: JSON.stringify({ urls: $("vsUrls").value, mode: $("vsMode").value, quality: $("vsQuality").value, subtitles: $("vsSubs").checked, limit: Number($("vsLimit").value || 20), use_proxy: useProxy }),
+        body: JSON.stringify({ urls: $("vsUrls").value, mode: $("vsMode").value, quality: $("vsQuality").value, subtitles: $("vsSubs").checked, limit: Number($("vsLimit").value || 20), use_proxy: useProxy, include_playlist: includePlaylist }),
       });
       $("vsUrls").value = ""; toast(`已入队 ${r.added} 项，跳过 ${r.skipped} 项`); vsLoadState(); refreshHealth();
     } catch (e) { toast(e.message, 4000); } finally { btn.disabled = false; }
@@ -861,9 +870,10 @@ function bindEvents() {
     try {
       const pm = $("vsProxyMode").value;
       const useProxy = pm === "auto" ? null : (pm === "true");
+      const includePlaylist = Boolean($("vsIncludePlaylist")?.checked) || $("vsMode").value === "full";
       const r = await api(`${VS_API}/subscriptions/add`, {
         method: "POST",
-        body: JSON.stringify({ url: $("vsSubUrl").value, label: $("vsSubLabel").value, quality: $("vsQuality").value, subtitles: $("vsSubs").checked, limit: Number($("vsLimit").value || 20), use_proxy: useProxy, run_now: true }),
+        body: JSON.stringify({ url: $("vsSubUrl").value, label: $("vsSubLabel").value, quality: $("vsQuality").value, subtitles: $("vsSubs").checked, limit: Number($("vsLimit").value || 20), use_proxy: useProxy, include_playlist: includePlaylist, run_now: true }),
       });
       $("vsSubUrl").value = ""; $("vsSubLabel").value = ""; toast(`已添加 ${r.added} 个订阅源`); vsLoadState();
     } catch (e) { toast(e.message, 4000); }
