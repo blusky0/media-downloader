@@ -71,6 +71,9 @@ def init_db() -> None:
                     file_path TEXT DEFAULT '',
                     file_size INTEGER DEFAULT 0,
                     downloaded_at INTEGER NOT NULL,
+                    episode_count INTEGER DEFAULT 0,
+                    latest_ep_count INTEGER DEFAULT 0,
+                    last_checked_at INTEGER DEFAULT 0,
                     PRIMARY KEY(provider_id, item_id)
                 );
 
@@ -89,6 +92,15 @@ def init_db() -> None:
                 );
                 """
             )
+            # 兼容旧库：自动补齐追更所需的新字段
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(downloaded_items)").fetchall()}
+            for col_name, col_def in (
+                ("episode_count", "INTEGER DEFAULT 0"),
+                ("latest_ep_count", "INTEGER DEFAULT 0"),
+                ("last_checked_at", "INTEGER DEFAULT 0"),
+            ):
+                if col_name not in cols:
+                    conn.execute(f"ALTER TABLE downloaded_items ADD COLUMN {col_name} {col_def}")
             conn.commit()
         finally:
             conn.close()
@@ -255,25 +267,109 @@ def get_active_keys() -> set[tuple[str, str]]:
             conn.close()
 
 
+def count_local_episodes(file_path: str) -> int:
+    """根据已下载路径统计本地集数（目录按视频文件数统计，单文件返回 1）。"""
+    if not file_path:
+        return 0
+    try:
+        fp = Path(file_path)
+        if not fp.exists():
+            return 0
+        if fp.is_dir():
+            return sum(
+                1 for f in fp.iterdir()
+                if f.is_file() and f.suffix.lower() in (".mp4", ".mkv", ".ts", ".mov", ".webm") and f.stat().st_size > 4096
+            )
+        return 1 if fp.stat().st_size > 4096 else 0
+    except Exception:
+        return 0
+
+
+def get_downloaded_map(provider_id: str | None = None) -> dict[tuple[str, str], dict[str, Any]]:
+    """获取已下载记录映射（含本地已下集数与远端最新集数）。"""
+    with _LOCK:
+        conn = _connect()
+        try:
+            if provider_id:
+                rows = conn.execute(
+                    "SELECT provider_id, item_id, title, file_path, episode_count, latest_ep_count, last_checked_at "
+                    "FROM downloaded_items WHERE provider_id = ?",
+                    (provider_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT provider_id, item_id, title, file_path, episode_count, latest_ep_count, last_checked_at "
+                    "FROM downloaded_items"
+                ).fetchall()
+            out: dict[tuple[str, str], dict[str, Any]] = {}
+            to_backfill: list[tuple[int, str, str]] = []
+            for r in rows:
+                ep_cnt = int(r["episode_count"] or 0)
+                if ep_cnt <= 0 and r["file_path"]:
+                    ep_cnt = count_local_episodes(str(r["file_path"]))
+                    if ep_cnt > 0:
+                        to_backfill.append((ep_cnt, r["provider_id"], r["item_id"]))
+                out[(r["provider_id"], r["item_id"])] = {
+                    "title": r["title"] or "",
+                    "file_path": r["file_path"] or "",
+                    "episode_count": ep_cnt,
+                    "latest_ep_count": int(r["latest_ep_count"] or 0),
+                    "last_checked_at": int(r["last_checked_at"] or 0),
+                }
+            if to_backfill:
+                conn.executemany(
+                    "UPDATE downloaded_items SET episode_count = ? WHERE provider_id = ? AND item_id = ?",
+                    to_backfill,
+                )
+                conn.commit()
+            return out
+        finally:
+            conn.close()
+
+
+def list_downloaded_items(provider_id: str | None = None) -> list[dict[str, Any]]:
+    """列出已下载记录（用于追更巡检）。"""
+    dmap = get_downloaded_map(provider_id)
+    return [{"provider_id": k[0], "item_id": k[1], **v} for k, v in dmap.items()]
+
+
+def update_latest_ep_count(provider_id: str, item_id: str, latest_ep_count: int) -> None:
+    """更新某已下载资源的远端最新集数与检查时间。"""
+    now = int(time.time())
+    with _LOCK:
+        conn = _connect()
+        try:
+            conn.execute(
+                "UPDATE downloaded_items SET latest_ep_count = ?, last_checked_at = ? "
+                "WHERE provider_id = ? AND item_id = ?",
+                (int(latest_ep_count), now, str(provider_id), str(item_id)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
 def mark_downloaded(
     provider_id: str,
     item_id: str,
     title: str,
     file_path: str,
     file_size: int,
+    episode_count: int = 0,
 ) -> None:
-    """记录已下载项（按 组件+资源ID 去重）。"""
+    """记录已下载项（按 组件+资源ID 去重，并记录已下载集数）。"""
     now = int(time.time())
+    ep_cnt = int(episode_count or 0) or count_local_episodes(file_path)
     with _LOCK:
         conn = _connect()
         try:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO downloaded_items
-                (provider_id, item_id, title, file_path, file_size, downloaded_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                (provider_id, item_id, title, file_path, file_size, downloaded_at, episode_count, latest_ep_count, last_checked_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, MAX(?, COALESCE((SELECT latest_ep_count FROM downloaded_items WHERE provider_id=? AND item_id=?), 0)), ?)
                 """,
-                (provider_id, item_id, title, file_path, file_size, now),
+                (provider_id, item_id, title, file_path, file_size, now, ep_cnt, ep_cnt, provider_id, item_id, now),
             )
             conn.commit()
         finally:

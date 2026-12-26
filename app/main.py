@@ -29,6 +29,21 @@ from app.engines.video_subs import ENGINE as VIDEO_SUBS_ENGINE
 from app.engines.weibo import ENGINE as WEIBO_ENGINE
 
 STATIC_DIR = Path(__file__).parent / "static"
+VERSION_FILE = Path(__file__).parent.parent / "VERSION"
+
+
+def _read_app_version() -> str:
+    """读取仓库根目录 VERSION 文件作为统一应用版本号（默认 1.0，后续按 0.1 递增）。"""
+    try:
+        v = VERSION_FILE.read_text(encoding="utf-8").strip()
+        if v:
+            return v
+    except Exception:
+        pass
+    return "1.0"
+
+
+APP_VERSION = _read_app_version()
 
 # 注册下载引擎（未来新增下载器只需在此处加一行）
 register_engine(HC_ENGINE)
@@ -58,7 +73,7 @@ async def lifespan(_: FastAPI):
                     await res
 
 
-app = FastAPI(title="Media Downloader 统一媒体下载中心", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="Media Downloader 统一媒体下载中心", version=APP_VERSION, lifespan=lifespan)
 
 for _eng in list_engines():
     app.include_router(_eng.router)
@@ -141,6 +156,11 @@ async def index() -> HTMLResponse:
     html = html.replace('href="/static/style.css"', f'href="/static/style.css?v={css_ver}"').replace(
         'src="/static/app.js"', f'src="/static/app.js?v={js_ver}"'
     )
+    html = re.sub(
+        r'(<span[^>]*id="appVersion"[^>]*>).*?(</span>)',
+        rf"\g<1>v{APP_VERSION}\g<2>",
+        html,
+    )
     return HTMLResponse(content=html)
 
 
@@ -151,6 +171,7 @@ async def health() -> dict[str, Any]:
     total_active = sum(int(s.get("active") or 0) for s in summaries)
     return {
         "ok": True,
+        "version": APP_VERSION,
         "download_root": str(DOWNLOAD_ROOT),
         "free_gb": round(disk.free / (1024**3), 1) if disk else 0,
         "active_total": total_active,
@@ -229,6 +250,28 @@ async def api_ingest(req: IngestRequest, request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "detail": msg, "error": msg}, status_code=500)
 
 
+def _parse_task_ts(val: Any) -> int:
+    """将各种格式的时间（Unix 秒/毫秒、YYYY-MM-DD HH:MM:SS、ISO 字符串）统一解析为 Unix 秒。"""
+    if val is None or val == "":
+        return 0
+    if isinstance(val, (int, float)):
+        ts = int(val)
+        return ts // 1000 if ts > 10_000_000_000 else max(ts, 0)
+    s = str(val).strip()
+    if not s:
+        return 0
+    if s.isdigit():
+        ts = int(s)
+        return ts // 1000 if ts > 10_000_000_000 else max(ts, 0)
+    from datetime import datetime as _dt
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return int(_dt.strptime(s[:19], fmt).timestamp())
+        except ValueError:
+            continue
+    return 0
+
+
 @app.get("/api/tasks/unified")
 async def unified_tasks(
     engine: str = Query("all"),
@@ -242,8 +285,26 @@ async def unified_tasks(
             items.extend(e.get_unified_tasks())
     if status != "all":
         items = [x for x in items if x.get("status") == status]
-    order = {"downloading": 0, "resolving": 1, "queued": 2, "failed": 3, "canceled": 4, "completed": 5}
-    items.sort(key=lambda x: (order.get(str(x.get("status")), 9), -int(x.get("updated_at") or 0)))
+    for it in items:
+        c_ts = _parse_task_ts(it.get("created_at"))
+        u_ts = _parse_task_ts(it.get("updated_at"))
+        if c_ts == 0 and u_ts > 0:
+            c_ts = u_ts
+        if u_ts == 0 and c_ts > 0:
+            u_ts = c_ts
+        it["created_at"] = c_ts
+        it["updated_at"] = u_ts
+        if "engine_id" not in it and "engine" in it:
+            it["engine_id"] = it["engine"]
+    # 进行中/排队中置顶，其余全部（成功/失败/取消）严格按最新时间倒序排列
+    active_states = {"downloading": 0, "resolving": 1, "queued": 2}
+    items.sort(
+        key=lambda x: (
+            0 if str(x.get("status")) in active_states else 1,
+            active_states.get(str(x.get("status")), 9),
+            -max(int(x.get("updated_at") or 0), int(x.get("created_at") or 0)),
+        )
+    )
     return {"tasks": items}
 
 

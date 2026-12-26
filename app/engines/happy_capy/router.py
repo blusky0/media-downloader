@@ -17,14 +17,17 @@ from .db import (
     enqueue_task,
     get_active_keys,
     get_downloaded_keys,
+    get_downloaded_map,
     get_provider_proxy,
     get_stats,
     init_db,
+    list_downloaded_items,
     list_tasks,
     load_providers,
     save_provider_health,
     save_providers,
     set_provider_proxy,
+    update_latest_ep_count,
     update_task,
 )
 from .downloader import DownloadManager, create_search_hardlink, extract_search_keyword, is_from_search, sanitize_name
@@ -111,6 +114,13 @@ async def update_provider_proxy(provider_id: str, req: ProviderProxyRequest) -> 
     return {"provider_id": provider_id, "use_proxy": req.use_proxy}
 
 
+@router.get("/routes/stats")
+async def routes_stats(provider_id: str = Query("")) -> dict[str, Any]:
+    """查询已持久化记录的组件多线路测速与成功率排行。"""
+    from .route_stats import get_all_route_stats
+    return get_all_route_stats(provider_id)
+
+
 @router.post("/providers/health_check")
 async def check_providers_health() -> dict[str, Any]:
     settings = load_settings()
@@ -158,33 +168,157 @@ async def check_providers_health() -> dict[str, Any]:
     }
 
 
+import re as _re
+
+_EP_NUM_RE = _re.compile(r"(?:更新至|全|共|第)?\s*(\d{1,4})\s*集")
+
+
+def _extract_ep_count(remark: str) -> int:
+    """从 remark（如 '9.2分 · 全75集'、'更新至8集'、'5集'）提取总集数。"""
+    if not remark:
+        return 0
+    m = _EP_NUM_RE.search(str(remark))
+    return int(m.group(1)) if m else 0
+
+
+def _annotate_item_status(
+    it: dict[str, Any],
+    done_map: dict[tuple[str, str], dict[str, Any]],
+    active_keys: set[tuple[str, str]],
+) -> None:
+    key = (it["provider_id"], it["item_id"])
+    rec = done_map.get(key)
+    downloaded = rec is not None
+    dl_eps = int(rec["episode_count"]) if rec else 0
+    db_latest = int(rec["latest_ep_count"]) if rec else 0
+    remark_eps = _extract_ep_count(str(it.get("remark") or ""))
+    latest_eps = max(db_latest, remark_eps)
+    if downloaded and remark_eps > db_latest:
+        # 顺便把最新 remark 集数回写数据库
+        update_latest_ep_count(key[0], key[1], remark_eps)
+    it["downloaded"] = downloaded
+    it["active"] = key in active_keys
+    it["downloaded_ep_count"] = dl_eps
+    it["latest_ep_count"] = latest_eps
+    it["has_update"] = bool(downloaded and dl_eps > 0 and latest_eps > dl_eps)
+
+
+class CacheConfigRequest(BaseModel):
+    max_cats_per_provider: int | None = None
+    ttl_seconds: int | None = None
+
+
+class CheckUpdatesRequest(BaseModel):
+    provider_id: str = ""
+
+
+@router.get("/cache/config")
+async def get_hc_cache_config() -> dict[str, Any]:
+    from .browse_cache import get_cache_config
+    return get_cache_config()
+
+
+@router.post("/cache/config")
+async def update_hc_cache_config(req: CacheConfigRequest) -> dict[str, Any]:
+    from .browse_cache import set_cache_config
+    return set_cache_config(req.max_cats_per_provider, req.ttl_seconds)
+
+
+@router.post("/cache/clear")
+async def clear_hc_cache(provider_id: str = Query("")) -> dict[str, Any]:
+    from .browse_cache import clear_browse_cache
+    return clear_browse_cache(provider_id)
+
+
+@router.post("/updates/check")
+async def check_downloaded_updates(req: CheckUpdatesRequest) -> dict[str, Any]:
+    """方案二：低并发巡检已下载的多集资源是否有新集更新并记录至数据库。"""
+    from .extras import huangguo_get_episode_count
+    pid_filter = (req.provider_id or "").strip() or None
+    targets = list_downloaded_items(pid_filter)
+    # 最多巡检前 30 部，避免一次请求触发过多后端 Worker
+    targets = targets[:30]
+    settings = load_settings()
+    client = HappyCapyClient(settings["widgets_url"])
+    sem = asyncio.Semaphore(3)
+    updated_items: list[dict[str, Any]] = []
+
+    async def _check_one(item: dict[str, Any]) -> None:
+        pid = item["provider_id"]
+        iid = item["item_id"]
+        dl_eps = int(item.get("episode_count") or 0)
+        async with sem:
+            try:
+                if pid == "huangguo_ai":
+                    use_proxy = get_provider_proxy(pid)
+                    proxy_url = str(settings.get("proxy_url") or "") if use_proxy else None
+                    remote_eps = await huangguo_get_episode_count(client.base_url, iid, proxy_url=proxy_url)
+                else:
+                    detail = await client.get_detail(pid, iid)
+                    eps = 0
+                    for s in (detail.get("seasons") or []):
+                        eps += len(s.get("episodes") or [])
+                    if eps == 0 and detail.get("episodes"):
+                        eps = len(detail.get("episodes") or [])
+                    remote_eps = eps
+                if remote_eps > 0:
+                    update_latest_ep_count(pid, iid, remote_eps)
+                    if dl_eps > 0 and remote_eps > dl_eps:
+                        updated_items.append({
+                            "provider_id": pid,
+                            "item_id": iid,
+                            "title": item.get("title") or iid,
+                            "downloaded_ep_count": dl_eps,
+                            "latest_ep_count": remote_eps,
+                        })
+            except Exception:
+                pass
+
+    await asyncio.gather(*[_check_one(t) for t in targets])
+    return {
+        "checked": len(targets),
+        "updated_count": len(updated_items),
+        "updated_items": updated_items,
+    }
+
+
 @router.get("/browse")
 async def browse_category(
     provider_id: str = Query(...),
     category_id: str = Query("__home__"),
     category_title: str = Query(""),
     page: int = Query(1, ge=1),
+    refresh: bool = Query(False),
 ) -> dict[str, Any]:
+    from .browse_cache import get_cached_browse, set_cached_browse
     providers = {p["id"]: p for p in load_providers()}
     pinfo = providers.get(provider_id)
     ptitle = pinfo["title"] if pinfo else provider_id
-    settings = load_settings()
-    use_proxy = get_provider_proxy(provider_id)
-    proxy_url = str(settings.get("proxy_url") or "") if use_proxy else None
-    client = HappyCapyClient(settings["widgets_url"])
-    try:
-        res = await client.browse(
-            provider_id, ptitle, category_id, category_title, page, proxy_url=proxy_url
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"拉取列表失败: {exc}") from exc
+    res: dict[str, Any] | None = None
+    if not refresh:
+        res = get_cached_browse(provider_id, category_id, page)
+    if res is None:
+        settings = load_settings()
+        use_proxy = get_provider_proxy(provider_id)
+        proxy_url = str(settings.get("proxy_url") or "") if use_proxy else None
+        client = HappyCapyClient(settings["widgets_url"])
+        try:
+            res = await client.browse(
+                provider_id, ptitle, category_id, category_title, page, proxy_url=proxy_url
+            )
+            if res.get("items"):
+                set_cached_browse(provider_id, category_id, page, res)
+        except Exception as exc:
+            # 远端瞬时异常时降级返回旧缓存（若存在），避免白屏
+            stale = get_cached_browse(provider_id, category_id, page, allow_stale=True)
+            if stale is None:
+                raise HTTPException(status_code=502, detail=f"拉取列表失败: {exc}") from exc
+            res = stale
 
-    done_keys = get_downloaded_keys(provider_id)
+    done_map = get_downloaded_map(provider_id)
     active_keys = get_active_keys()
     for it in res["items"]:
-        key = (it["provider_id"], it["item_id"])
-        it["downloaded"] = key in done_keys
-        it["active"] = key in active_keys
+        _annotate_item_status(it, done_map, active_keys)
     return res
 
 
@@ -214,7 +348,7 @@ async def search_stream(req: SearchRequest) -> StreamingResponse:
 
     settings = load_settings()
     client = HappyCapyClient(settings["widgets_url"])
-    done_keys = get_downloaded_keys()
+    done_map = get_downloaded_map()
     active_keys = get_active_keys()
 
     async def gen():
@@ -228,9 +362,7 @@ async def search_stream(req: SearchRequest) -> StreamingResponse:
             obj = json.loads(line)
             if obj.get("type") == "result":
                 for it in obj.get("items") or []:
-                    key = (it["provider_id"], it["item_id"])
-                    it["downloaded"] = key in done_keys
-                    it["active"] = key in active_keys
+                    _annotate_item_status(it, done_map, active_keys)
                 yield json.dumps(obj, ensure_ascii=False) + "\n"
             else:
                 yield line
@@ -403,7 +535,8 @@ def get_unified_tasks() -> list[dict[str, Any]]:
                 "file_path": t.get("file_path") or "",
                 "error_msg": t.get("error_msg") or "",
                 "log_tail": t.get("log_tail") or "",
-                "updated_at": t.get("updated_at") or 0,
+                "created_at": t.get("created_at") or t.get("updated_at") or 0,
+                "updated_at": t.get("updated_at") or t.get("created_at") or 0,
             }
         )
     return out

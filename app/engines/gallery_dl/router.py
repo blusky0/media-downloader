@@ -213,6 +213,7 @@ def get_unified_tasks() -> list[dict[str, Any]]:
                 "file_path": str(svc.DOWNLOAD_DIR),
                 "error_msg": "",
                 "log_tail": c["url"],
+                "created_at": c.get("added_at") or c.get("started_at") or int(time.time()),
                 "updated_at": int(time.time()),
             })
         for p in svc.QUEUE_STATE["pending"]:
@@ -227,6 +228,7 @@ def get_unified_tasks() -> list[dict[str, Any]]:
                 "file_path": str(svc.DOWNLOAD_DIR),
                 "error_msg": "",
                 "log_tail": p["url"],
+                "created_at": p.get("added_at") or int(time.time()),
                 "updated_at": int(time.time()),
             })
         for h in svc.QUEUE_STATE["history"][:30]:
@@ -242,6 +244,7 @@ def get_unified_tasks() -> list[dict[str, Any]]:
                 "file_path": str(svc.DOWNLOAD_DIR),
                 "error_msg": h.get("note") or "" if st == "failed" else "",
                 "log_tail": h["url"],
-                "updated_at": 0,
+                "created_at": h.get("added_at") or h.get("started_at") or "",
+                "updated_at": h.get("finished_at") or h.get("started_at") or h.get("added_at") or "",
             })
     return out

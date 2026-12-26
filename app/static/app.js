@@ -145,6 +145,7 @@ function activateTab(tabName, restoreScroll = false) {
   if (tabName === "tg" || tabName === "settings") tgLoadState();
   if (tabName === "generic") genLoadTasks();
   if (tabName === "queue") uqLoad();
+  if (tabName === "hc" && state.hc.curPid && !$("hcGrid").children.length) hcLoadBrowse();
   saveUiState();
   if (restoreScroll) {
     const saved = readSavedUiState();
@@ -165,9 +166,61 @@ async function api(url, opts = {}) {
 
 // ---------- Happy Capy ----------
 function hcKey(it) { return `${it.provider_id}::${it.item_id}`; }
+const HC_ORDER_KEY = "md_hc_provider_order";
+let hcDragPid = null;
+
+function hcLoadSavedOrder() {
+  try {
+    const raw = localStorage.getItem(HC_ORDER_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.map(String) : [];
+  } catch { return []; }
+}
+
+function hcSaveProviderOrder(orderIds) {
+  try { localStorage.setItem(HC_ORDER_KEY, JSON.stringify(orderIds)); } catch {}
+}
+
+function hcApplySavedOrder(list) {
+  const order = hcLoadSavedOrder();
+  if (!order.length) return list;
+  const idxMap = new Map(order.map((id, i) => [id, i]));
+  return [...list].sort((a, b) => {
+    const ia = idxMap.has(a.id) ? idxMap.get(a.id) : 1e9;
+    const ib = idxMap.has(b.id) ? idxMap.get(b.id) : 1e9;
+    return ia - ib;
+  });
+}
+
+function hcMoveProvider(srcPid, dstPid) {
+  if (!srcPid || !dstPid || srcPid === dstPid) return;
+  const arr = hcApplySavedOrder(state.hc.providers);
+  const fromIdx = arr.findIndex((x) => x.id === srcPid);
+  const toIdx = arr.findIndex((x) => x.id === dstPid);
+  if (fromIdx < 0 || toIdx < 0) return;
+  const [moved] = arr.splice(fromIdx, 1);
+  arr.splice(toIdx, 0, moved);
+  state.hc.providers = arr;
+  hcSaveProviderOrder(arr.map((x) => x.id));
+  hcRenderProviders();
+}
+
+function hcPinProviderTop(pid) {
+  const arr = hcApplySavedOrder(state.hc.providers);
+  const idx = arr.findIndex((x) => x.id === pid);
+  if (idx <= 0) return;
+  const [moved] = arr.splice(idx, 1);
+  arr.unshift(moved);
+  state.hc.providers = arr;
+  hcSaveProviderOrder(arr.map((x) => x.id));
+  hcRenderProviders();
+  toast(`已置顶：${moved.title}`);
+}
+
 function hcCur() { return state.hc.providers.find((p) => p.id === state.hc.curPid) || null; }
 
 function hcRenderProviders() {
+  state.hc.providers = hcApplySavedOrder(state.hc.providers);
   const q = $("hcProviderFilter").value.trim().toLowerCase();
   const hideBad = $("hcHideBad").checked;
   const list = state.hc.providers.filter((p) => {
@@ -177,12 +230,43 @@ function hcRenderProviders() {
   });
   const okN = state.hc.providers.filter((p) => p.health_status === "ok").length;
   const badN = state.hc.providers.filter((p) => p.health_status === "error" || p.health_status === "empty").length;
-  $("hcProviderCount").textContent = okN || badN ? `${list.length}/${state.hc.providers.length} (正常${okN} 异常${badN})` : `${list.length} 个组件`;
+  $("hcProviderCount").textContent = okN || badN ? `${list.length}/${state.hc.providers.length} (正常${okN} 异常${badN}) · 可拖拽排序` : `${list.length} 个组件 · 可拖拽排序`;
   const box = $("hcProviderList");
   box.innerHTML = "";
   for (const p of list) {
     const row = document.createElement("div");
     row.className = "provider-item" + (p.id === state.hc.curPid ? " active" : "");
+    row.draggable = true;
+    row.dataset.pid = p.id;
+    row.ondragstart = (e) => {
+      hcDragPid = p.id;
+      row.classList.add("dragging");
+      if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", p.id); }
+    };
+    row.ondragend = () => {
+      hcDragPid = null;
+      row.classList.remove("dragging");
+      box.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
+    };
+    row.ondragover = (e) => {
+      if (!hcDragPid || hcDragPid === p.id) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      row.classList.add("drag-over");
+    };
+    row.ondragleave = () => row.classList.remove("drag-over");
+    row.ondrop = (e) => {
+      e.preventDefault();
+      row.classList.remove("drag-over");
+      const src = hcDragPid || (e.dataTransfer ? e.dataTransfer.getData("text/plain") : "");
+      hcMoveProvider(src, p.id);
+    };
+
+    const grip = document.createElement("span");
+    grip.className = "p-grip";
+    grip.title = "按住拖动调整顺序";
+    grip.textContent = "⋮⋮";
+
     const cb = document.createElement("input");
     cb.type = "checkbox";
     cb.checked = state.hc.multi.has(p.id);
@@ -197,8 +281,19 @@ function hcRenderProviders() {
     info.title = st === "ok" ? `正常(${p.health_count})` : st === "error" ? `异常: ${p.health_error}` : st === "empty" ? "空列表" : "未检测";
     info.innerHTML = `<div class="p-title"><span class="status-dot dot-${st}"></span>${esc(p.title)}${p.is_live ? '<span class="tag-mini tag-live">直播</span>' : ""}${p.use_proxy ? '<span class="tag-mini tag-proxy">代理</span>' : ""}</div>
       <div class="p-sub">${esc(p.id)} · ${p.categories.length} 类</div>`;
+
+    const pinBtn = document.createElement("button");
+    pinBtn.type = "button";
+    pinBtn.className = "p-pin-btn";
+    pinBtn.title = "置顶此组件";
+    pinBtn.textContent = "▲";
+    pinBtn.onclick = (e) => {
+      e.stopPropagation();
+      hcPinProviderTop(p.id);
+    };
+
     row.onclick = () => hcSelectProvider(p.id);
-    row.append(cb, info);
+    row.append(grip, cb, info, pinBtn);
     box.appendChild(row);
   }
 }
@@ -252,14 +347,20 @@ function hcRenderCats() {
   }
 }
 
-async function hcLoadBrowse() {
+async function hcLoadBrowse(forceRefresh = false) {
   if (!state.hc.curPid) return;
   $("hcGrid").innerHTML = `<div class="muted">加载中...</div>`;
   state.hc.selected.clear();
   $("hcSelectAll").checked = false;
   $("hcEnqueueSel").textContent = "下载已选 (0)";
   try {
-    const qs = new URLSearchParams({ provider_id: state.hc.curPid, category_id: state.hc.curCatId, category_title: state.hc.curCatTitle, page: String(state.hc.page) });
+    const qs = new URLSearchParams({
+      provider_id: state.hc.curPid,
+      category_id: state.hc.curCatId,
+      category_title: state.hc.curCatTitle,
+      page: String(state.hc.page),
+      refresh: forceRefresh ? "true" : "false",
+    });
     const d = await api(`${HC_API}/browse?${qs}`);
     state.hc.items = d.items || [];
     state.hc.page = d.page || 1;
@@ -297,8 +398,14 @@ function hcRenderItems() {
       $("hcEnqueueSel").textContent = `下载已选 (${state.hc.selected.size})`;
     };
     wrap.appendChild(cb);
-    if (it.downloaded) wrap.insertAdjacentHTML("beforeend", `<span class="pill pill-done">已下载</span>`);
-    else if (it.active) wrap.insertAdjacentHTML("beforeend", `<span class="pill pill-active">队列中</span>`);
+    if (it.has_update) {
+      wrap.insertAdjacentHTML("beforeend", `<span class="pill pill-update" title="已下 ${it.downloaded_ep_count} 集，最新 ${it.latest_ep_count} 集">有更新 (${it.downloaded_ep_count}→${it.latest_ep_count})</span>`);
+    } else if (it.downloaded) {
+      wrap.insertAdjacentHTML("beforeend", `<span class="pill pill-done">已下载</span>`);
+    } else if (it.active) {
+      wrap.insertAdjacentHTML("beforeend", `<span class="pill pill-active">队列中</span>`);
+    }
+    if (it.remark) wrap.insertAdjacentHTML("beforeend", `<span class="pill-remark" title="${esc(it.remark)}">${esc(it.remark)}</span>`);
     const body = document.createElement("div");
     body.className = "item-body";
     body.innerHTML = `<div class="item-title" title="${esc(it.title)}">${esc(it.title)}</div>`;
@@ -306,11 +413,17 @@ function hcRenderItems() {
     meta.className = "item-meta";
     meta.innerHTML = `<span class="item-src">${esc(it.provider_title)}</span>`;
     const btn = document.createElement("button");
-    btn.className = "btn btn-sm btn-secondary";
+    btn.className = "btn btn-sm " + (it.has_update ? "btn-warn" : "btn-secondary");
     const fromSearch = String(it.category_title || "").startsWith("搜索:");
-    btn.textContent = it.downloaded ? (fromSearch ? "已下(链入搜索)" : "已下载") : "下载";
+    btn.textContent = it.has_update
+      ? "补下新集"
+      : it.downloaded
+      ? (fromSearch ? "已下(链入搜索)" : "已下载")
+      : "下载";
     btn.onclick = () => {
-      if (it.downloaded && fromSearch) {
+      if (it.has_update) {
+        hcEnqueue([it], true);
+      } else if (it.downloaded && fromSearch) {
         // 搜索模式下点击已下载项：严禁重复下载，自动跳过并补建硬链接至“搜索”文件夹
         hcEnqueue([it], false);
       } else if (it.downloaded) {
@@ -526,6 +639,15 @@ async function genLoadTasks() {
 }
 
 // ---------- Unified Queue ----------
+function fmtUnixTime(ts) {
+  const n = Number(ts || 0);
+  if (!n || Number.isNaN(n)) return "";
+  const d = new Date(n > 1e11 ? n : n * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (v) => String(v).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 async function uqLoad() {
   const d = await api(`/api/tasks/unified?engine=${$("uqEngine").value}&status=${$("uqStatus").value}`);
   const box = $("uqList");
@@ -533,9 +655,11 @@ async function uqLoad() {
   box.innerHTML = "";
   for (const t of d.tasks) {
     const pct = Math.max(0, Math.min(100, Number(t.progress || 0)));
+    const addedStr = fmtUnixTime(t.created_at || t.updated_at);
+    const timeTag = addedStr ? `<span class="muted" style="font-size:12px;margin-right:8px;">添加: ${esc(addedStr)}</span>` : "";
     box.insertAdjacentHTML("beforeend", `
       <div class="task-card">
-        <div class="row-between"><div><span class="tag-mini tag-proxy" style="margin:0 6px 0 0">${esc(t.engine_title)}</span><strong>${esc(t.title)}</strong></div><span class="status-tag st-${t.status}">${ST_LABEL[t.status] || t.status} ${pct.toFixed(1)}%</span></div>
+        <div class="row-between"><div><span class="tag-mini tag-proxy" style="margin:0 6px 0 0">${esc(t.engine_title)}</span><strong>${esc(t.title)}</strong></div><div style="white-space:nowrap;">${timeTag}<span class="status-tag st-${t.status}">${ST_LABEL[t.status] || t.status} ${pct.toFixed(1)}%</span></div></div>
         <div class="task-bar"><div class="task-bar-fill ${t.status === "completed" ? "done" : t.status === "failed" ? "fail" : ""}" style="width:${pct}%"></div></div>
         <div class="row-between muted"><span>${esc(t.speed || "")}</span><span>${esc(t.file_path || "")}</span></div>
         ${t.error_msg ? `<div class="task-err">${esc(t.error_msg)}</div>` : ""}
@@ -549,6 +673,7 @@ async function refreshHealth() {
     const h = await api("/api/health");
     $("diskInfo").textContent = `Movie3 剩余: ${h.free_gb} GB`;
     $("globalBadge").textContent = String(h.active_total || 0);
+    if (h.version && $("appVersion")) $("appVersion").textContent = `v${h.version}`;
   } catch {}
 }
 
@@ -734,9 +859,47 @@ function bindEvents() {
     const v = $("hcProxyBox").checked;
     try {
       await api(`${HC_API}/providers/${encodeURIComponent(p.id)}/proxy`, { method: "POST", body: JSON.stringify({ use_proxy: v }) });
-      p.use_proxy = v; hcRenderProviders(); toast(`${p.title} 已${v ? "开启" : "关闭"}代理`); hcLoadBrowse();
+      p.use_proxy = v; hcRenderProviders(); toast(`${p.title} 已${v ? "开启" : "关闭"}代理`); hcLoadBrowse(true);
     } catch (e) { $("hcProxyBox").checked = !v; toast(e.message); }
   };
+  if ($("hcCheckUpdatesBtn")) {
+    $("hcCheckUpdatesBtn").onclick = async () => {
+      const p = hcCur();
+      const btn = $("hcCheckUpdatesBtn");
+      btn.disabled = true; btn.textContent = "检查中...";
+      try {
+        const r = await api(`${HC_API}/updates/check`, {
+          method: "POST",
+          body: JSON.stringify({ provider_id: p ? p.id : "" }),
+        });
+        toast(`已检查 ${r.checked} 部已下载剧集，发现 ${r.updated_count} 部有新集`, 4500);
+        if (p) await hcLoadBrowse(false);
+      } catch (err) {
+        toast(`检查追更失败: ${err.message}`, 4000);
+      } finally {
+        btn.disabled = false; btn.textContent = "检查追更";
+      }
+    };
+  }
+  if ($("hcForceRefreshBtn")) {
+    $("hcForceRefreshBtn").onclick = () => hcLoadBrowse(true);
+  }
+  if ($("hcCacheMaxCats")) {
+    api(`${HC_API}/cache/config`).then((cfg) => {
+      if (cfg && cfg.max_cats_per_provider) $("hcCacheMaxCats").value = cfg.max_cats_per_provider;
+    }).catch(() => {});
+    $("hcCacheMaxCats").onchange = async (e) => {
+      const val = Math.max(1, Math.min(50, Number(e.target.value || 10)));
+      e.target.value = val;
+      try {
+        const cfg = await api(`${HC_API}/cache/config`, {
+          method: "POST",
+          body: JSON.stringify({ max_cats_per_provider: val }),
+        });
+        toast(`已保存：每组件最多缓存 ${cfg.max_cats_per_provider} 类（当前占用 ${cfg.disk_size_kb} KB）`);
+      } catch (err) { toast(err.message, 4000); }
+    };
+  }
   $("hcSearchBtn").onclick = hcSearch;
   $("hcSearchKw").onkeydown = (e) => { if (e.key === "Enter") hcSearch(); };
   $("hcExitSearchBtn").onclick = () => {
@@ -1158,48 +1321,58 @@ async function init() {
   init._done = false;
   if ($("ingestEndpointUrl")) $("ingestEndpointUrl").textContent = `POST ${location.origin}/api/ingest`;
   bindEvents();
-  try { await loadSettings(); } catch (e) { console.error("loadSettings failed", e); }
   const savedUi = restoreUiStateFields();
   init._done = true;
   const targetTab = savedUi.tab && $("tab-" + savedUi.tab) ? savedUi.tab : "generic";
   activateTab(targetTab, true);
-  try { await genLoadTasks(); } catch (e) { console.error("genLoadTasks failed", e); }
-  try {
-    const p = await api(`${HC_API}/providers`);
-    state.hc.providers = p.providers || [];
-    if (state.hc.providers.length) {
+
+  // 并发拉取首屏基础数据，彻底消除串行等待
+  const tasks = [
+    loadSettings().catch((e) => console.error("loadSettings failed", e)),
+    refreshHealth().catch(() => {}),
+    api(`${HC_API}/providers`).then((p) => {
+      state.hc.providers = p.providers || [];
+      if (!state.hc.providers.length) return;
       hcRenderProviders();
       const savedPid = savedUi.hc && savedUi.hc.curPid;
       const matched = savedPid ? state.hc.providers.find((x) => x.id === savedPid) : null;
       const target = matched || state.hc.providers.find((x) => !x.is_live) || state.hc.providers[0];
-      if (target) {
-        if (matched && savedUi.hc && savedUi.hc.curCatId) {
-          state.hc.curPid = target.id;
-          state.hc.curCatId = savedUi.hc.curCatId;
-          state.hc.curCatTitle = savedUi.hc.curCatTitle || "推荐/最新";
-          state.hc.page = Math.max(1, Number(savedUi.hc.page || 1));
-          hcRenderProviders();
-          hcRenderHeader();
-          hcRenderCats();
-          hcLoadBrowse();
-        } else {
-          hcSelectProvider(target.id);
-        }
-      }
+      if (!target) return;
+      state.hc.curPid = target.id;
+      state.hc.curCatId = (matched && savedUi.hc && savedUi.hc.curCatId) || "__home__";
+      state.hc.curCatTitle = (matched && savedUi.hc && savedUi.hc.curCatTitle) || "推荐/最新";
+      state.hc.page = (matched && savedUi.hc && Math.max(1, Number(savedUi.hc.page || 1))) || 1;
+      hcRenderProviders();
+      hcRenderHeader();
+      hcRenderCats();
+      // 仅在当前停留在 Happy Capy 页签时才立刻请求组件首页（避免拖慢其他页签首屏）
+      if (state.tab === "hc") hcLoadBrowse();
+    }).catch((e) => console.error("providers init failed", e)),
+  ];
+  if (targetTab === "generic") {
+    tasks.push(genLoadTasks().catch((e) => console.error("genLoadTasks failed", e)));
+  }
+  await Promise.allSettled(tasks);
+
+  let _polling = false;
+  setInterval(async () => {
+    if (_polling) return;
+    _polling = true;
+    try {
+      const jobs = [refreshHealth()];
+      if (state.tab === "gdl") jobs.push(gdlLoadState());
+      if (state.tab === "dy") jobs.push(dyLoadState());
+      if (state.tab === "vs") jobs.push(vsLoadState());
+      if (state.tab === "pod") jobs.push(podLoadState());
+      if (state.tab === "wb") jobs.push(wbLoadState());
+      if (state.tab === "tg") jobs.push(tgLoadState());
+      if (state.tab === "generic") jobs.push(genLoadTasks());
+      if (state.tab === "queue") jobs.push(uqLoad());
+      await Promise.allSettled(jobs);
+    } finally {
+      _polling = false;
     }
-  } catch (e) { console.error("providers init failed", e); }
-  await refreshHealth();
-  setInterval(() => {
-    refreshHealth();
-    if (state.tab === "gdl") gdlLoadState();
-    if (state.tab === "dy") dyLoadState();
-    if (state.tab === "vs") vsLoadState();
-    if (state.tab === "pod") podLoadState();
-    if (state.tab === "wb") wbLoadState();
-    if (state.tab === "tg") tgLoadState();
-    if (state.tab === "generic") genLoadTasks();
-    if (state.tab === "queue") uqLoad();
-  }, 3000);
+  }, 4000);
 }
 
 init();

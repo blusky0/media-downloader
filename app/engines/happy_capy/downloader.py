@@ -399,7 +399,7 @@ class DownloadManager:
                     lp = create_search_hardlink(final_file, extract_search_keyword(category_title), show_name)
                     if lp:
                         link_note = "（已硬链接至搜索目录）"
-                mark_downloaded(provider_id, item_id, title, str(final_file), size)
+                mark_downloaded(provider_id, item_id, title, str(final_file), size, episode_count=1)
                 update_task(
                     tid, status="completed", progress=100, speed=f"完成{link_note}",
                     file_path=str(final_file), file_size=size, error_msg="",
@@ -482,7 +482,7 @@ class DownloadManager:
                     lp = create_search_hardlink(series_dir, extract_search_keyword(category_title), show_name)
                     if lp:
                         link_note = "，已硬链接至搜索目录"
-                mark_downloaded(provider_id, item_id, title, str(series_dir), total_size)
+                mark_downloaded(provider_id, item_id, title, str(series_dir), total_size, episode_count=ok_cnt)
                 update_task(
                     tid,
                     status="completed",

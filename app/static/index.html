@@ -18,7 +18,7 @@
         </svg>
       </span>
       <div>
-        <h1>MediaDownloader</h1>
+        <h1>MediaDownloader <span id="appVersion" class="ver-pill">v1.0</span></h1>
         <p id="topSub">统一媒体下载中心</p>
       </div>
     </div>
@@ -77,10 +77,19 @@
 
       <div id="hcProviderHeader" class="panel-bar hidden">
         <strong id="hcCurTitle"></strong>
-        <label class="check-label proxy-pill">
-          <input type="checkbox" id="hcProxyBox" />
-          <span id="hcProxyLabel">使用代理</span>
-        </label>
+        <div class="row-gap">
+          <button id="hcCheckUpdatesBtn" class="btn btn-secondary btn-sm" title="检查当前组件已下载剧集是否有新集">检查追更</button>
+          <button id="hcForceRefreshBtn" class="btn btn-ghost btn-sm" title="跳过本地缓存强制拉取最新列表">刷新列表</button>
+          <label class="check-label muted" style="font-size:12px;" title="每个组件最多持久化缓存的分类数量（LRU自动淘汰）">
+            缓存上限
+            <input id="hcCacheMaxCats" type="number" min="1" max="50" value="10" style="width:54px;padding:3px 6px;" />
+            类
+          </label>
+          <label class="check-label proxy-pill">
+            <input type="checkbox" id="hcProxyBox" />
+            <span id="hcProxyLabel">使用代理</span>
+          </label>
+        </div>
       </div>
 
       <div id="hcCategories" class="category-bar"></div>

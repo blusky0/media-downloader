@@ -166,33 +166,80 @@ async def _get_huangguo_routes(base_url: str, timeout: float = 10.0) -> list[str
 async def _fetch_huangguo_html(
     base_url: str,
     path: str,
-    timeout: float = 10.0,
+    timeout: float = 5.0,
     proxy_url: str | None = None,
 ) -> tuple[str, str]:
-    """按测速顺序尝试镜像站抓取 HTML。"""
-    routes = await _get_huangguo_routes(base_url, timeout=8.0)
-    last_err: Exception | None = None
-    gone_status: int | None = None
+    """按历史实测速度排序后并发竞速抓取黄果镜像 HTML，并自动记录每条线路延迟与成败。"""
+    import asyncio
+    from .route_stats import rank_routes, record_route_result
+    routes = await _get_huangguo_routes(base_url, timeout=4.0)
+    ordered = rank_routes(HUANGGUO_ID, routes)[:4]
+    if not ordered:
+        ordered = ["https://huangguoai.com"]
+
     headers = {"User-Agent": DEFAULT_UA, "Accept-Language": "zh-CN,zh;q=0.9"}
     client_kwargs: dict[str, Any] = {
-        "timeout": httpx.Timeout(timeout),
+        "timeout": httpx.Timeout(timeout, connect=3.5),
         "follow_redirects": True,
         "trust_env": False,
     }
     if proxy_url:
         client_kwargs["proxy"] = proxy_url
+
+    rel_path = path if path.startswith("/") else "/" + path
+    last_err: Exception | None = None
+    gone_status: int | None = None
+
     async with httpx.AsyncClient(**client_kwargs) as client:
-        for origin in routes[:4]:
-            url = origin + (path if path.startswith("/") else "/" + path)
+        async def _try_one(origin: str) -> tuple[str, str, int, int]:
+            t0 = time.time()
+            url = origin + rel_path
             try:
                 resp = await client.get(url, headers={**headers, "Referer": origin + "/"})
+                ms = int((time.time() - t0) * 1000)
                 if resp.status_code == 200 and len(resp.text) > 1000:
-                    return origin, resp.text
-                if resp.status_code in (404, 410):
-                    gone_status = resp.status_code
+                    record_route_result(HUANGGUO_ID, origin, True, ms)
+                    return origin, resp.text, 200, ms
+                record_route_result(HUANGGUO_ID, origin, False, ms)
+                return origin, "", resp.status_code, ms
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                ms = int((time.time() - t0) * 1000)
+                record_route_result(HUANGGUO_ID, origin, False, ms)
+                raise
+
+        # 优先对历史最快的 3 条线路并发竞速，谁先返回有效 HTML 就立即采用
+        race = [asyncio.create_task(_try_one(o)) for o in ordered[:3]]
+        try:
+            for coro in asyncio.as_completed(race):
+                try:
+                    origin, text, code, _ = await coro
+                    if code == 200 and text:
+                        for t in race:
+                            if not t.done():
+                                t.cancel()
+                        return origin, text
+                    if code in (404, 410):
+                        gone_status = code
+                except Exception as exc:
+                    last_err = exc
+        finally:
+            for t in race:
+                if not t.done():
+                    t.cancel()
+
+        # 兜底尝试第 4 条（若有）
+        for origin in ordered[3:]:
+            try:
+                o, text, code, _ = await _try_one(origin)
+                if code == 200 and text:
+                    return o, text
+                if code in (404, 410):
+                    gone_status = code
             except Exception as exc:
                 last_err = exc
-                continue
+
     if gone_status in (404, 410):
         raise RuntimeError(f"原站该分类已下线或不存在 (HTTP {gone_status}): {path}")
     raise RuntimeError(f"黄果镜像站访问失败: {last_err or '无可用线路'}")
@@ -249,6 +296,17 @@ def _parse_huangguo_cards(
         if not title:
             continue
 
+        # 提取集数/角标信息（如 hg-drama-card__episode）
+        remark = ""
+        ep_m = re.search(
+            r'class=["\'][^"\']*hg-drama-card__episode[^"\']*["\'][^>]*>([\s\S]*?)</span>',
+            raw_html[m.end():m.end() + 900],
+            re.IGNORECASE,
+        )
+        if ep_m:
+            remark = html_lib.unescape(_TAG_RE.sub(" ", ep_m.group(1)))
+            remark = re.sub(r"\s+", " ", remark).strip()[:40]
+
         prev = by_id.get(vid)
         # 优先保留带封面、标题更完整的卡片（跳过纯热搜文字链接）
         if prev is None or (not prev["poster_url"] and cover) or (len(prev["title"]) < 4 and len(title) >= 4):
@@ -259,7 +317,7 @@ def _parse_huangguo_cards(
                 "title": title,
                 "poster_url": cover or (prev["poster_url"] if prev else ""),
                 "description": "",
-                "remark": "",
+                "remark": remark or (prev["remark"] if prev else ""),
                 "media_type": "movie",
                 "category_title": category_title,
             }

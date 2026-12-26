@@ -240,6 +240,7 @@ def get_unified_tasks() -> list[dict[str, Any]]:
                 "speed": it.get("note") or "",
                 "file_path": str(svc.TG_DOWNLOAD_DIR),
                 "error_msg": it.get("note") if st == "failed" else "",
-                "updated_at": 0,
+                "created_at": it.get("added_at") or it.get("started_at") or "",
+                "updated_at": it.get("finished_at") or it.get("started_at") or it.get("added_at") or "",
             })
     return out

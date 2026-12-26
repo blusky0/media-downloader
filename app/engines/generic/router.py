@@ -97,7 +97,8 @@ def get_unified_tasks() -> list[dict[str, Any]]:
             "file_path": r.get("file_path") or "",
             "error_msg": r.get("error_msg") or "",
             "log_tail": r.get("log_tail") or "",
-            "updated_at": r.get("updated_at") or 0,
+            "created_at": r.get("created_at") or r.get("updated_at") or 0,
+            "updated_at": r.get("updated_at") or r.get("created_at") or 0,
         }
         for r in rows
     ]

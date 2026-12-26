@@ -247,14 +247,32 @@ class HappyCapyClient:
         yield json.dumps({"type": "done", "total": total}, ensure_ascii=False) + "\n"
 
     async def get_detail(self, provider_id: str, item_id: str) -> dict[str, Any]:
-        """获取资源详情与剧集播放链接。"""
+        """获取资源详情与剧集播放链接（对后端冷启动 Worker 的 502/503/504 与超时自动重试）。"""
         pid = quote(provider_id, safe="")
         iid = quote(str(item_id), safe="")
         url = f"{self.base_url}/api/v1/providers/{pid}/items/{iid}"
-        async with self._make_client(timeout=20.0) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            return resp.json()
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                async with self._make_client(timeout=25.0) as client:
+                    resp = await client.get(url)
+                    if resp.status_code in (502, 503, 504) and attempt < 2:
+                        last_exc = httpx.HTTPStatusError(
+                            f"HTTP {resp.status_code}", request=resp.request, response=resp
+                        )
+                        await asyncio.sleep(1.5)
+                        continue
+                    resp.raise_for_status()
+                    return resp.json()
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt < 2:
+                    await asyncio.sleep(1.5)
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("详情接口重试后仍失败")
 
     async def resolve_stream_info(
         self,

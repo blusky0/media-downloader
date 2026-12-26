@@ -66,6 +66,7 @@ RUN set -eux; \
     fi
 
 COPY app /app/app
+COPY VERSION /app/VERSION
 
 EXPOSE 8791
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8791"]
