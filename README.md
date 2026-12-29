@@ -2,7 +2,7 @@
 
 插件化多引擎 NAS 媒体下载、在线观看与有声书归档中心（FastAPI + 响应式前端，PC / 手机自适应）。
 
-当前版本：**`v1.83`**
+当前版本：**`v2.15`**
 
 ## 主要功能
 
@@ -92,8 +92,29 @@ docker compose up -d
    - 如需 Emby 刮削，可在「设置」页开启 `.nfo` 与封面生成；
    - 支持跨组件同名检测：下载时如检测到其他组件已下载同名剧集，会自动弹出时长 / 分辨率 / 画面相似度对比窗。
 
+## PC 核显硬编辅助与远程唤醒（WOL，可选）
+
+当短剧合并遇到少数异类分辨率（如 `1922x1080`、`1280x720`）时，可把这些“少数派”文件交给局域网内开着的 PC 用核显硬编统一规格（比 NAS CPU 软编快 10 倍以上）；PC 离线或关机时自动无感降级为原有分段无损合并。
+
+1. **PC 端准备**：
+   - 无需安装额外 pip 包，只需 **Python 3.10+** 与 **FFmpeg / FFprobe**（支持 `hevc_qsv` / `libx265`）。
+   - 启动 `tools/pc_qsv_worker/启动_PC硬编节点.pyw`（详见 [tools/pc_qsv_worker/README.md](tools/pc_qsv_worker/README.md)），可放入 Windows 开机自启目录（`shell:startup`）实现无黑框后台常驻；探活地址：`http://<你的PC局域网IP>:8795/health`。
+2. **NAS 容器端配置（二选一）**：
+   - **环境变量**（写在 `docker-compose.yml`）：
+     ```yaml
+     - PC_TRANSCODE_URL=http://<你的PC局域网IP>:8795
+     - PC_TRANSCODE_TOKEN=          # 可选，与 PC_WORKER_TOKEN 一致
+     - PC_WOL_MAC=AA-BB-CC-DD-EE-FF # 可选，PC 有线网卡 MAC 地址（用于网页远程唤醒）
+     - PC_WOL_BROADCAST=192.168.x.255 # 可选，局域网广播地址
+     ```
+   - **配置文件**（`config/settings.json`）：对应键名为 `hc_pc_transcode_url`、`hc_pc_transcode_token`、`hc_pc_wol_mac`、`hc_pc_wol_broadcast`。
+3. **网页端状态灯与唤醒**：
+   - 配置后，Happy Capy 顶部「快照」按钮旁会显示状态按钮：**`PC硬编 ●在线`**（绿）/ **`●忙`**（黄）/ **`○唤醒`**（灰）。
+   - 当 PC 关机显示 **`PC硬编 ○唤醒`** 时，点击即可由 NAS 发送 **WOL 魔术包**（UDP 9 / 7）远程开机（需主板 BIOS 与有线网卡开启 Wake-on-LAN）。
+
 ## 配套工具（`tools/`）
 
+- `tools/pc_qsv_worker/`：PC 端轻量核显硬编节点（`pc_qsv_worker.py` / `启动_PC硬编节点.pyw` / `README.md`）。
 - `tools/启动_PC语音合成节点.pyw`：PC 端局域网语音合成节点。
 - `tools/注册_外部播放器协议.py`：Windows 外部播放器（PotPlayer / VLC）协议注册与续播桥接。
 

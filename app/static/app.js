@@ -486,6 +486,22 @@ function hcSetSnapBtnState(label, highlight = false) {
   b.classList.toggle("btn-ghost", !highlight);
 }
 
+function hcReturnToSearchView() {
+  if (!state.hc.searchRunning && !(state.hc.searchRawItems && state.hc.searchRawItems.length)) {
+    return toast("当前没有可返回的搜索结果");
+  }
+  state.hc.searchMode = true;
+  $("hcExitSearchBtn").classList.remove("hidden");
+  $("hcRangeControls").classList.add("hidden");
+  $("hcPager").classList.add("hidden");
+  $("hcSearchProg").classList.remove("hidden");
+  if ($("hcBackToSearchBtn")) $("hcBackToSearchBtn").classList.add("hidden");
+  hcSetSnapBtnState("快照", false);
+  const rb = $("hcResearchBtn");
+  if (rb) rb.classList.toggle("hidden", Boolean(state.hc.searchRunning));
+  hcApplySearchView();
+}
+
 function hcSelectProvider(pid) {
   if (!state.hc.searchRunning) hcClearSearchSnapshot();
   state.hc.searchMode = false;
@@ -499,6 +515,14 @@ function hcSelectProvider(pid) {
   $("hcPager").classList.remove("hidden");
   if (state.hc.searchRunning) {
     hcSetSnapBtnState("快照 (搜索中)", true);
+    if ($("hcBackToSearchBtn")) {
+      $("hcBackToSearchBtn").textContent = "返回搜索";
+      $("hcBackToSearchBtn").classList.remove("hidden");
+    }
+  } else if (state.hc.searchRawItems && state.hc.searchRawItems.length && state.hc.lastBgSearchDone) {
+    if ($("hcBackToSearchBtn")) $("hcBackToSearchBtn").classList.remove("hidden");
+  } else if ($("hcBackToSearchBtn")) {
+    $("hcBackToSearchBtn").classList.add("hidden");
   }
   hcRenderProviders();
   hcRenderHeader();
@@ -1165,6 +1189,51 @@ async function hcLoadSnapshotById(snapId, overrideMode) {
   }
 }
 
+async function hcRefreshPcWorkerStatus(showToast = false) {
+  const btn = $("hcPcWorkerBtn");
+  if (!btn) return null;
+  try {
+    const d = await api(`${HC_API}/pc_worker/status`);
+    if (!d || !d.configured) {
+      btn.classList.add("hidden");
+      return d;
+    }
+    btn.classList.remove("hidden");
+    if (d.online) {
+      btn.textContent = d.busy ? "PC硬编 ●忙" : "PC硬编 ●在线";
+      btn.style.color = d.busy ? "#fbbf24" : "#4ade80";
+      btn.title = d.busy ? "PC 硬编节点正在转码中" : `PC 硬编节点在线（${d.encoder || "hevc_qsv"}），已完成 ${(d.stats && d.stats.jobs_ok) || 0} 个`;
+      if (showToast) toast(btn.title);
+    } else {
+      btn.textContent = d.wol_configured ? "PC硬编 ○唤醒" : "PC硬编 ○离线";
+      btn.style.color = "#94a3b8";
+      btn.title = d.wol_configured ? "PC 硬编节点离线，点击发送 WOL 魔术包远程唤醒" : "PC 硬编节点离线";
+      if (showToast) toast("PC 硬编节点当前离线");
+    }
+    return d;
+  } catch {
+    return null;
+  }
+}
+
+async function hcHandlePcWorkerClick() {
+  const d = await hcRefreshPcWorkerStatus(false);
+  if (!d) return;
+  if (d.online) {
+    toast(`PC 硬编节点在线（${d.encoder || "hevc_qsv"}）· 已完成 ${(d.stats && d.stats.jobs_ok) || 0} 个`);
+    return;
+  }
+  if (!d.wol_configured) return toast("尚未配置 PC 网卡 MAC 地址，无法远程唤醒");
+  if (!confirm("PC 硬编节点当前离线，是否发送网络唤醒包（WOL）远程开机？")) return;
+  try {
+    await api(`${HC_API}/pc_worker/wake`, { method: "POST" });
+    toast("已发送 WOL 唤醒包，PC 开机后节点会自动启动（约 30–60 秒）", 4500);
+    setTimeout(() => hcRefreshPcWorkerStatus(false), 35000);
+  } catch (e) {
+    toast(`唤醒失败: ${e.message}`, 4000);
+  }
+}
+
 async function hcOpenSnapModal() {
   if (!state.hc.searchRunning) hcSetSnapBtnState("快照", false);
   const modal = $("hcSnapModal");
@@ -1387,6 +1456,8 @@ async function hcSearch(overrideMode, forceLive = false) {
   }
   const rb = $("hcResearchBtn");
   if (rb) rb.classList.add("hidden");
+  if ($("hcBackToSearchBtn")) $("hcBackToSearchBtn").classList.add("hidden");
+  state.hc.lastBgSearchDone = false;
   hcSetSnapBtnState("快照", false);
   if (state.hc.abort) {
     hcResumeSearchWaiter();
@@ -1455,6 +1526,10 @@ async function hcSearch(overrideMode, forceLive = false) {
             $("hcSearchProgText").textContent = startTxt;
           } else {
             hcSetSnapBtnState(`快照 (0/${totalProvs})`, true);
+            if ($("hcBackToSearchBtn")) {
+              $("hcBackToSearchBtn").textContent = `返回搜索 (0/${totalProvs})`;
+              $("hcBackToSearchBtn").classList.remove("hidden");
+            }
           }
         } else if (m.type === "result") {
           doneProvs = Number(m.done || doneProvs);
@@ -1479,6 +1554,10 @@ async function hcSearch(overrideMode, forceLive = false) {
             $("hcSearchProgText").textContent = state.hc.searchPaused ? `${progTxt} · 已暂停` : progTxt;
           } else {
             hcSetSnapBtnState(`快照 (${m.done}/${m.total})`, true);
+            if ($("hcBackToSearchBtn")) {
+              $("hcBackToSearchBtn").textContent = `返回搜索 (${m.done}/${m.total})`;
+              $("hcBackToSearchBtn").classList.remove("hidden");
+            }
           }
         } else if (m.type === "done") {
           const fNote = filteredLow ? `（已过滤低相关 ${filteredLow} 条）` : "";
@@ -1495,10 +1574,15 @@ async function hcSearch(overrideMode, forceLive = false) {
             if (rb) { rb.classList.remove("hidden"); rb.onclick = () => hcSearch(null, true); }
             if (!state.hc.items.length) $("hcGrid").innerHTML = `<div class="muted">未找到相关影片（可切换「显示全部」查看低相关结果）</div>`;
           } else {
-            // 非弹窗完成提示：高亮「快照」按钮显示已完成，绝不打断当前浏览
+            // 非弹窗完成提示：高亮「快照」与「返回搜索」按钮，绝不打断当前浏览
+            state.hc.lastBgSearchDone = true;
             hcSetSnapBtnState(`快照 (已完成·${found})`, true);
             const sb = $("hcSnapBtn");
             if (sb) sb.title = `后台搜索「${kw}」已完成（命中 ${found} 条），点击查看快照`;
+            if ($("hcBackToSearchBtn")) {
+              $("hcBackToSearchBtn").textContent = `返回搜索 (${found})`;
+              $("hcBackToSearchBtn").classList.remove("hidden");
+            }
           }
         }
       }
@@ -2528,6 +2612,11 @@ function bindEvents() {
   }
   $("hcSearchKw").onkeydown = (e) => { if (e.key === "Enter") hcSearch(); };
   if ($("hcSnapBtn")) $("hcSnapBtn").onclick = () => hcOpenSnapModal();
+  if ($("hcPcWorkerBtn")) {
+    $("hcPcWorkerBtn").onclick = () => hcHandlePcWorkerClick();
+    hcRefreshPcWorkerStatus(false);
+  }
+  if ($("hcBackToSearchBtn")) $("hcBackToSearchBtn").onclick = () => hcReturnToSearchView();
   $("hcExitSearchBtn").onclick = () => {
     if (state.hc.abort) state.hc.abort.abort();
     hcClearSearchSnapshot();

@@ -1160,6 +1160,65 @@ def _extract_upstream_err(exc: Exception) -> str:
     return re.sub(r"([?&](?:token|access_token|api_key|key)=)[^&\s'\"]+", r"\1***", str(exc), flags=re.I)
 
 
+@router.get("/pc_worker/status")
+async def api_pc_worker_status() -> dict[str, Any]:
+    """查询 PC 硬编节点在线/忙碌状态与 WOL 配置情况。"""
+    import httpx
+    from app.core.config import load_global_settings
+
+    g = load_global_settings()
+    url = str(g.get("hc_pc_transcode_url") or "").strip().rstrip("/")
+    mac = str(g.get("hc_pc_wol_mac") or "").strip()
+    if url and not url.startswith(("http://", "https://")):
+        url = "http://" + url
+    if not url:
+        return {"configured": False, "online": False, "busy": False, "wol_configured": bool(mac)}
+    try:
+        async with httpx.AsyncClient(timeout=1.5, trust_env=False) as cli:
+            r = await cli.get(f"{url}/health")
+            if r.status_code == 200:
+                d = r.json()
+                return {
+                    "configured": True,
+                    "online": bool(d.get("ok")),
+                    "busy": bool(d.get("busy")),
+                    "encoder": str(d.get("encoder") or "hevc_qsv"),
+                    "stats": d.get("stats") or {},
+                    "wol_configured": bool(mac),
+                }
+    except Exception:
+        pass
+    return {"configured": True, "online": False, "busy": False, "wol_configured": bool(mac)}
+
+
+@router.post("/pc_worker/wake")
+async def api_pc_worker_wake() -> dict[str, Any]:
+    """发送 Wake-on-LAN 魔术包远程唤醒已配置的 PC 硬编节点。"""
+    import re
+    import socket
+    from app.core.config import load_global_settings
+
+    g = load_global_settings()
+    mac_raw = str(g.get("hc_pc_wol_mac") or "").strip()
+    if not mac_raw:
+        raise HTTPException(status_code=400, detail="尚未配置 PC 网卡 MAC 地址（hc_pc_wol_mac）")
+    mac_hex = re.sub(r"[^0-9a-fA-F]", "", mac_raw)
+    if len(mac_hex) != 12:
+        raise HTTPException(status_code=400, detail="MAC 地址格式无效")
+    broadcast = str(g.get("hc_pc_wol_broadcast") or "255.255.255.255").strip() or "255.255.255.255"
+    packet = b"\xff" * 6 + bytes.fromhex(mac_hex) * 16
+    targets = list(dict.fromkeys([broadcast, "255.255.255.255"]))
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            for tgt in targets:
+                for port in (9, 7):
+                    sock.sendto(packet, (tgt, port))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"发送唤醒包失败: {exc}") from exc
+    return {"ok": True, "mac": mac_raw, "broadcast": broadcast}
+
+
 @router.get("/episodes")
 async def get_item_episodes(
     provider_id: str = Query(...),
