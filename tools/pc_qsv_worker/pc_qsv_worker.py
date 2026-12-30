@@ -59,8 +59,8 @@ def _run_transcode(src: Path, dst: Path, target_w: int, target_h: int, codec: st
     vf = _build_vf(in_w, in_h, target_w, target_h)
     use_hevc = codec.lower() in ("hevc", "h265", "x265")
     enc_candidates = (
-        [("hevc_qsv", ["-c:v", "hevc_qsv", "-global_quality", "25", "-look_ahead", "0"]),
-         ("libx265", ["-c:v", "libx265", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p"])]
+        [("hevc_qsv", ["-c:v", "hevc_qsv", "-tag:v", "hvc1", "-global_quality", "25", "-look_ahead", "0"]),
+         ("libx265", ["-c:v", "libx265", "-tag:v", "hvc1", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p"])]
         if use_hevc
         else [("h264_qsv", ["-c:v", "h264_qsv", "-global_quality", "23"]),
               ("libx264", ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"])]

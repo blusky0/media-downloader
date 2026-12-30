@@ -107,6 +107,11 @@ class GlobalSettingsUpdate(BaseModel):
     hc_min_free_gb: int | None = None
     global_min_free_gb: int | None = None
     hc_folder_template: str | None = None
+    hc_pc_transcode_enabled: bool | None = None
+    hc_pc_transcode_url: str | None = None
+    hc_pc_transcode_token: str | None = None
+    hc_pc_wol_mac: str | None = None
+    hc_pc_wol_broadcast: str | None = None
     generic_max_concurrent: int | None = None
     generic_default_proxy: bool | None = None
     generic_subdir: str | None = None

@@ -388,30 +388,70 @@ def _search_youtube(
     return {"items": items, "has_more": has_more, "error": ""}
 
 
+def _canonical_media_key(raw_url: str) -> str:
+    """生成媒体唯一规范键：YouTube 保留视频 ID，防止 /watch?v=xxx 被截断成 /watch 造成全部误判已下载。"""
+    u = str(raw_url or "").strip()
+    if not u:
+        return ""
+    try:
+        sp = urlsplit(u)
+        host = (sp.netloc or "").lower().removeprefix("www.").removeprefix("m.")
+        path = (sp.path or "").rstrip("/")
+        qs = parse_qs(sp.query or "")
+        if "youtu.be" in host:
+            vid = path.lstrip("/").split("/")[0]
+            if vid:
+                return f"yt:{vid}"
+        if "youtube.com" in host:
+            if path == "/watch":
+                vid = (qs.get("v") or [""])[0].strip()
+                if vid:
+                    return f"yt:{vid}"
+                lid = (qs.get("list") or [""])[0].strip()
+                if lid:
+                    return f"ytlist:{lid}"
+            for prefix in ("/shorts/", "/live/", "/embed/"):
+                if path.startswith(prefix):
+                    vid = path[len(prefix):].split("/")[0]
+                    if vid:
+                        return f"yt:{vid}"
+            if path == "/playlist":
+                lid = (qs.get("list") or [""])[0].strip()
+                if lid:
+                    return f"ytlist:{lid}"
+        if "bilibili.com" in host or "b23.tv" in host:
+            return f"bili:{path}"
+        return f"{host}{path}"
+    except Exception:
+        return u
+
+
 def _annotate_existing_states(items: list[dict[str, Any]]) -> None:
     """为搜索结果标记已入队/已订阅状态，方便前端防重复点击。"""
     with svc.STATE_LOCK:
-        active_urls = {str(t.get("url") or "").split("?")[0] for t in svc.QUEUE_STATE.get("pending") or []}
+        active_keys = {_canonical_media_key(str(t.get("url") or "")) for t in svc.QUEUE_STATE.get("pending") or []}
         if svc.QUEUE_STATE.get("current"):
-            active_urls.add(str(svc.QUEUE_STATE["current"].get("url") or "").split("?")[0])
-        done_urls = {
-            str(h.get("url") or "").split("?")[0]
+            active_keys.add(_canonical_media_key(str(svc.QUEUE_STATE["current"].get("url") or "")))
+        active_keys.discard("")
+        done_keys = {
+            _canonical_media_key(str(h.get("url") or ""))
             for h in (svc.QUEUE_STATE.get("history") or [])
             if h.get("status") == "done"
         }
+        done_keys.discard("")
         sub_urls = {str(s.get("url") or "").rstrip("/") for s in (svc.SUBS_STATE.get("items") or [])}
 
     for it in items:
         raw_u = str(it.get("url") or "")
-        base_u = raw_u.split("?")[0]
+        key = _canonical_media_key(raw_u)
         if it.get("kind") == "channel":
             it["is_subscribed"] = raw_u.rstrip("/") in sub_urls
             it["queue_status"] = ""
         else:
             it["is_subscribed"] = False
-            if base_u in active_urls or raw_u in active_urls:
+            if key and key in active_keys:
                 it["queue_status"] = "queued"
-            elif base_u in done_urls or raw_u in done_urls:
+            elif key and key in done_keys:
                 it["queue_status"] = "done"
             else:
                 it["queue_status"] = ""

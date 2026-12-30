@@ -174,6 +174,9 @@ _HC_COVER_CACHE: _OD[str, tuple[float, str, bytes]] = _OD()
 _HC_COVER_TTL = 900.0
 _HC_COVER_MAX = 200
 _HC_COVER_MAX_BYTES = 3 * 1024 * 1024
+_HC_COVER_FAIL_CACHE: _OD[str, tuple[float, str]] = _OD()
+_HC_COVER_FAIL_TTL = 300.0
+_HC_COVER_FAIL_MAX = 500
 
 
 def _sniff_img_ctype(data: bytes, raw_ct: str) -> str:
@@ -260,6 +263,10 @@ async def proxy_hc_cover(
     if hit and (now - hit[0]) < _HC_COVER_TTL:
         _HC_COVER_CACHE.move_to_end(u)
         return Response(content=hit[2], media_type=hit[1], headers={"Cache-Control": "public, max-age=3600"})
+    fhit = _HC_COVER_FAIL_CACHE.get(u)
+    if fhit and (now - fhit[0]) < _HC_COVER_FAIL_TTL:
+        _HC_COVER_FAIL_CACHE.move_to_end(u)
+        raise HTTPException(status_code=502, detail=f"封面加载失败(缓存快速失败): {fhit[1]}")
 
     from app.core.config import load_global_settings
     gs = load_global_settings(include_secrets=True)
@@ -306,6 +313,10 @@ async def proxy_hc_cover(
             raise
         except Exception as exc:
             last_err = str(exc)
+    _HC_COVER_FAIL_CACHE[u] = (now, last_err)
+    _HC_COVER_FAIL_CACHE.move_to_end(u)
+    while len(_HC_COVER_FAIL_CACHE) > _HC_COVER_FAIL_MAX:
+        _HC_COVER_FAIL_CACHE.popitem(last=False)
     raise HTTPException(status_code=502, detail=f"封面加载失败: {last_err}")
 
 

@@ -84,8 +84,11 @@ def normalize_outliers_via_pc(
     max_outlier_ratio: float = 0.35,
     max_total_sec: float = 7200.0,
 ) -> list[str]:
-    """检测并尝试通过 PC 硬编节点统一少数派异类文件；PC 离线时静默跳过。"""
+    """检测并尝试通过 PC 硬编节点统一少数派异类文件；未启用或 PC 离线时静默跳过。"""
     if len(probed) < 2:
+        return []
+    g = load_global_settings()
+    if g.get("hc_pc_transcode_enabled", True) is False:
         return []
     url, token = _get_pc_worker_cfg()
     if not url:
@@ -123,6 +126,11 @@ def normalize_outliers_via_pc(
         if not new_info or new_info["signature"][0] != target_v_sig:
             tmp_out.unlink(missing_ok=True)
             continue
+        # 若基准视频带 codec_tag（如 hvc1），强制校验转码产物一致，严禁 hev1/hvc1 混拼
+        target_tag = next((x.get("v_tag") for x in probed if x["signature"][0] == target_v_sig and x.get("v_tag")), "")
+        if target_tag and new_info.get("v_tag") and new_info.get("v_tag") != target_tag:
+            tmp_out.unlink(missing_ok=True)
+            continue
         dur_diff = abs(float(new_info["duration"]) - float(it["duration"]))
         if dur_diff > 2.5:
             tmp_out.unlink(missing_ok=True)
@@ -130,6 +138,7 @@ def normalize_outliers_via_pc(
         tmp_out.replace(src)
         it["size"] = new_info["size"]
         it["duration"] = new_info["duration"]
+        it["v_tag"] = new_info.get("v_tag", "")
         it["signature"] = new_info["signature"]
         normalized.append(src.name)
     return normalized

@@ -261,15 +261,61 @@ def _slice_search_results_html(raw_html: str) -> str:
     return raw_html[start:end]
 
 
+def _slice_browse_html(raw_html: str) -> str:
+    """截取黄果浏览页当前激活列表区域，排除顶部搜索弹窗“猜你喜欢”、隐藏排序 tab 与页脚推荐。"""
+    # 1. 优先精准截取激活中的 hg-card-grid.is-active（如 /ai-duanju/、/ai-manju/）
+    active_m = re.search(
+        r'<div\b[^>]*class=["\'][^"\']*\bhg-card-grid\b[^"\']*\bis-active\b[^"\']*["\'][^>]*>'
+        r'|<div\b[^>]*class=["\'][^"\']*\bis-active\b[^"\']*\bhg-card-grid\b[^"\']*["\'][^>]*>',
+        raw_html,
+        re.IGNORECASE,
+    )
+    if active_m:
+        start = active_m.start()
+        tail = re.search(
+            r'<div\b[^>]*class=["\'][^"\']*\bhg-(?:card-grid|channel-pager|faq|footer)\b[^"\']*["\']|<(?:footer)\b',
+            raw_html[active_m.end():],
+            re.IGNORECASE,
+        )
+        end = (active_m.end() + tail.start()) if tail else len(raw_html)
+        return raw_html[start:end]
+
+    # 2. 次优截取主列表容器（如 /newest/、/ranks/），避开 header 搜索建议弹窗
+    main_m = re.search(
+        r'<section\b[^>]*class=["\'][^"\']*\bhg-(?:list-page|channel-page)\b[^"\']*["\'][^>]*>|<main\b[^>]*>',
+        raw_html,
+        re.IGNORECASE,
+    )
+    if main_m:
+        start = main_m.start()
+        tail = re.search(r'<(?:footer)\b|class=["\'][^"\']*\bhg-(?:footer|site-footer|faq)\b[^"\']*["\']', raw_html[main_m.end():], re.IGNORECASE)
+        end = (main_m.end() + tail.start()) if tail else len(raw_html)
+        return raw_html[start:end]
+
+    # 3. 首页兜底：剔除顶部 hg-search-suggest 弹窗与页脚
+    cleaned = raw_html
+    sug_m = re.search(r'<div\b[^>]*class=["\'][^"\']*\bhg-search-suggest\b[^"\']*["\'][^>]*>', cleaned, re.IGNORECASE)
+    if sug_m:
+        auth_m = re.search(r'class=["\'][^"\']*\bhg-header__auth\b[^"\']*["\']|<aside\b|<main\b', cleaned[sug_m.end():], re.IGNORECASE)
+        if auth_m:
+            cleaned = cleaned[:sug_m.start()] + cleaned[sug_m.end() + auth_m.start():]
+    foot_m = re.search(r'<(?:footer)\b|class=["\'][^"\']*\bhg-(?:footer|site-footer)\b[^"\']*["\']', cleaned, re.IGNORECASE)
+    if foot_m:
+        cleaned = cleaned[:foot_m.start()]
+    return cleaned
+
+
 def _parse_huangguo_cards(
     base_url: str,
     origin: str,
     raw_html: str,
     category_title: str,
 ) -> list[dict[str, Any]]:
-    """从黄果 HTML 中提取去重后的视频卡片列表（搜索页自动排除热搜弹窗）。"""
+    """从黄果 HTML 中提取去重后的视频卡片列表（搜索页排除热搜弹窗，浏览页仅保留当前激活列表）。"""
     if category_title.startswith("搜索:"):
         raw_html = _slice_search_results_html(raw_html)
+    else:
+        raw_html = _slice_browse_html(raw_html)
     by_id: dict[str, dict[str, Any]] = {}
     for m in _CARD_LINK_RE.finditer(raw_html):
         _, vid, inner = m.group(1), m.group(2), m.group(3)

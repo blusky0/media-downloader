@@ -1,0 +1,936 @@
+/* MediaDownloader 移动端专属优化样式层（核心覆盖规则作用域限定在 html.is-mobile，桌面端完全隔离不受影响） */
+
+/* 桌面端默认隐藏手机端专属触摸栏，仅保留极简视图切换胶囊样式 */
+.hcp-touch-bar,
+.hcp-touch-sliders {
+  display: none;
+}
+
+.hcp-dim-layer {
+  position: absolute;
+  inset: 0;
+  background: #000;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2;
+  transition: opacity 0.08s linear;
+}
+
+.hcp-gesture-hud {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 10px 18px;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #f8fafc;
+  background: rgba(15, 23, 42, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  z-index: 18;
+  text-align: center;
+  white-space: nowrap;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+
+.hcp-lock-btn {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(15, 23, 42, 0.62);
+  color: #f8fafc;
+  font-size: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 22;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+}
+
+.hcp-video-wrap.hcp-fit-cover video {
+  object-fit: cover !important;
+}
+
+.hcp-video-wrap.hcp-fit-fill video {
+  object-fit: fill !important;
+}
+
+.hcp-video-wrap.hcp-locked .hcp-osc,
+.hcp-video-wrap.hcp-locked .hcp-mpv-menu,
+.hcp-video-wrap.hcp-locked .hcp-info-panel {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  display: none !important;
+}
+
+/* 桌面端微微收紧导航内边距，确保 1440px 下视图切换按钮与磁盘标签保持单行 */
+html:not(.is-mobile) .topbar {
+  gap: 10px;
+}
+html:not(.is-mobile) .nav-tab {
+  padding: 6px 9px;
+  font-size: 12.5px;
+}
+html:not(.is-mobile) .disk-pill {
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+
+/* 强制横屏 / 全屏铺满（彻底覆盖 mobile.css 与 style.css 的 max-height 限制） */
+html.hcp-is-rotated,
+html.hcp-is-rotated body {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+}
+
+html.hcp-is-rotated #hcPlayerModal,
+html.hcp-is-rotated #hcpCard {
+  overflow: visible !important;
+  transform: none !important;
+  max-height: none !important;
+  max-width: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: #000 !important;
+}
+
+html.hcp-is-rotated #hcpHead,
+html.hcp-is-rotated #hcpTouchBar,
+html.hcp-is-rotated #hcpTouchSliders,
+html.hcp-is-rotated #hcpDrawer {
+  display: none !important;
+}
+
+.hcp-video-wrap.hcp-force-landscape {
+  position: fixed !important;
+  top: 50% !important;
+  left: 50% !important;
+  width: 100dvh !important;
+  height: 100vw !important;
+  min-width: 100dvh !important;
+  min-height: 100vw !important;
+  max-width: none !important;
+  max-height: none !important;
+  transform: translate(-50%, -50%) rotate(90deg) !important;
+  transform-origin: center center !important;
+  z-index: 9999 !important;
+  border-radius: 0 !important;
+  aspect-ratio: auto !important;
+  background: #000 !important;
+  margin: 0 !important;
+}
+
+.hcp-video-wrap.hcp-fullscreen-fill {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  min-width: 100vw !important;
+  min-height: 100dvh !important;
+  max-width: none !important;
+  max-height: none !important;
+  transform: none !important;
+  z-index: 9999 !important;
+  border-radius: 0 !important;
+  aspect-ratio: auto !important;
+  background: #000 !important;
+  margin: 0 !important;
+}
+
+.hcp-video-wrap.hcp-force-landscape .hcp-osc,
+.hcp-video-wrap.hcp-fullscreen-fill .hcp-osc {
+  padding-left: max(14px, env(safe-area-inset-top, 12px)) !important;
+  padding-right: max(14px, env(safe-area-inset-bottom, 12px)) !important;
+  padding-bottom: max(10px, env(safe-area-inset-left, 10px)) !important;
+}
+
+.hcp-rotate-exit {
+  position: fixed !important;
+  top: max(10px, env(safe-area-inset-top, 10px)) !important;
+  right: max(12px, env(safe-area-inset-right, 12px)) !important;
+  z-index: 10002 !important;
+  background: rgba(15, 23, 42, 0.82) !important;
+  color: #fff !important;
+  border: 1px solid rgba(255, 255, 255, 0.3) !important;
+  border-radius: 999px !important;
+  padding: 6px 14px !important;
+  font-size: 12.5px !important;
+  cursor: pointer !important;
+  backdrop-filter: blur(6px);
+}
+
+.view-mode-btn {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(30, 41, 59, 0.55);
+  color: #94a3b8;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.view-mode-btn:hover {
+  color: #e2e8f0;
+  border-color: rgba(96, 165, 250, 0.55);
+}
+
+html.is-mobile,
+html.is-mobile body {
+  width: 100% !important;
+  max-width: 100vw !important;
+  overflow-x: hidden !important;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.is-mobile *,
+html.is-mobile *::before,
+html.is-mobile *::after {
+  box-sizing: border-box;
+}
+
+/* ---------- 顶部栏与主导航（竖屏 + 横屏统一紧凑单行滚动） ---------- */
+html.is-mobile .topbar {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  gap: 6px 8px !important;
+  padding: max(6px, env(safe-area-inset-top, 0px)) 10px 6px 10px !important;
+  width: 100% !important;
+  max-width: 100vw !important;
+}
+
+html.is-mobile .brand {
+  min-width: 0 !important;
+  gap: 7px !important;
+  flex: 1 1 auto;
+}
+
+html.is-mobile .brand h1 {
+  font-size: 14px !important;
+  white-space: nowrap !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html.is-mobile .brand p {
+  display: none !important;
+}
+
+html.is-mobile .logo {
+  width: 26px !important;
+  height: 26px !important;
+  border-radius: 7px !important;
+  flex-shrink: 0;
+}
+
+html.is-mobile .disk-pill {
+  font-size: 11px !important;
+  padding: 2px 7px !important;
+  white-space: nowrap !important;
+  margin-left: auto !important;
+  flex-shrink: 0;
+}
+
+html.is-mobile .view-mode-btn {
+  font-size: 11px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.78);
+  color: #cbd5e1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-height: 28px;
+}
+
+html.is-mobile .main-nav {
+  order: 3 !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  gap: 5px !important;
+  padding: 2px 14px 2px 0 !important;
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 90%, transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0%, #000 90%, transparent 100%);
+}
+
+html.is-mobile .main-nav::-webkit-scrollbar {
+  display: none;
+}
+
+html.is-mobile .nav-tab {
+  flex: 0 0 auto !important;
+  white-space: nowrap !important;
+  padding: 6px 10px !important;
+  font-size: 12.5px !important;
+  min-height: 34px !important;
+}
+
+/* 横屏高度极度紧凑：压缩导航与间距 */
+@media (max-height: 460px) and (orientation: landscape) {
+  html.is-mobile .topbar {
+    padding: 4px max(10px, env(safe-area-inset-right, 0px)) 4px max(10px, env(safe-area-inset-left, 0px)) !important;
+    gap: 4px 8px !important;
+  }
+  html.is-mobile .nav-tab {
+    padding: 4px 9px !important;
+    min-height: 28px !important;
+    font-size: 12px !important;
+  }
+}
+
+/* ---------- 防止 iOS Chrome/Safari 聚焦输入框自动放大页面 ---------- */
+html.is-mobile input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]),
+html.is-mobile select,
+html.is-mobile textarea {
+  font-size: 16px !important;
+  max-width: 100%;
+}
+
+/* ---------- 根治 Happy Capy 605px 横向撑破 ---------- */
+html.is-mobile .hc-layout.active {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) !important;
+  width: 100% !important;
+  max-width: 100vw !important;
+  height: auto !important;
+  overflow: visible !important;
+  overflow-x: hidden !important;
+}
+
+html.is-mobile .hc-main {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  padding: 8px 10px max(24px, env(safe-area-inset-bottom, 16px)) 10px !important;
+  overflow-y: visible !important;
+  overflow-x: hidden !important;
+}
+
+/* ---------- 组件侧边栏改为可折叠抽屉（默认收起，释放首屏空间） ---------- */
+.hc-mobile-sidebar-toggle {
+  display: none;
+}
+
+html.is-mobile .hc-mobile-sidebar-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  background: rgba(20, 27, 40, 0.96);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  color: #e2e8f0;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+html.is-mobile .hc-mobile-sidebar-toggle .toggle-sub {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+html.is-mobile .sidebar {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  max-height: none !important;
+  border-right: none !important;
+  border-bottom: 1px solid var(--border) !important;
+  overflow: hidden !important;
+}
+
+html.is-mobile .sidebar.mobile-collapsed .sidebar-head,
+html.is-mobile .sidebar.mobile-collapsed .provider-list {
+  display: none !important;
+}
+
+html.is-mobile .sidebar:not(.mobile-collapsed) .provider-list {
+  max-height: 52vh !important;
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+html.is-mobile .sidebar-head {
+  padding: 8px 10px !important;
+  gap: 7px !important;
+}
+
+html.is-mobile .sidebar-head .row-gap,
+html.is-mobile .sidebar-head .row-between {
+  flex-wrap: wrap !important;
+  gap: 6px !important;
+}
+
+html.is-mobile .sidebar-head #hcWidgetsUrl {
+  min-width: 0 !important;
+  flex: 1 1 160px !important;
+}
+
+html.is-mobile .provider-item {
+  min-width: 0 !important;
+  padding: 8px 8px !important;
+  gap: 6px !important;
+}
+
+html.is-mobile .p-info {
+  min-width: 0 !important;
+  flex: 1 1 auto !important;
+}
+
+html.is-mobile .p-title {
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
+html.is-mobile .p-pin-btn {
+  min-width: 30px !important;
+  min-height: 30px !important;
+  opacity: 0.9 !important;
+}
+
+/* ---------- 搜索栏 / 工具栏 / 分类条 ---------- */
+html.is-mobile .search-bar {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 6px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+}
+
+html.is-mobile #hcSearchKw {
+  flex: 1 1 100% !important;
+  width: 100% !important;
+  min-width: 0 !important;
+}
+
+html.is-mobile #hcSearchScope,
+html.is-mobile #hcSearchRelDefault {
+  flex: 1 1 calc(50% - 4px) !important;
+  min-width: 0 !important;
+  max-width: none !important;
+}
+
+html.is-mobile .search-bar .btn {
+  flex: 1 1 auto !important;
+  min-height: 36px !important;
+  padding: 6px 10px !important;
+  font-size: 13px !important;
+}
+
+html.is-mobile .panel-bar {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  padding: 8px !important;
+  gap: 6px !important;
+  flex-wrap: wrap !important;
+}
+
+html.is-mobile .panel-bar .row-gap {
+  flex-wrap: wrap !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+}
+
+html.is-mobile .proxy-pill {
+  max-width: 100% !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px !important;
+}
+
+html.is-mobile .category-bar {
+  width: 100% !important;
+  max-width: 100% !important;
+  flex-wrap: nowrap !important;
+  overflow-x: auto !important;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  gap: 6px !important;
+  padding: 2px 0 4px !important;
+}
+
+html.is-mobile .category-bar::-webkit-scrollbar {
+  display: none;
+}
+
+html.is-mobile .cat-chip {
+  flex: 0 0 auto !important;
+  white-space: nowrap !important;
+  min-height: 32px !important;
+  padding: 5px 11px !important;
+  font-size: 12.5px !important;
+}
+
+/* ---------- 卡片网格（整齐 2 列，绝不截断） ---------- */
+html.is-mobile .items-grid {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 8px !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+}
+
+html.is-mobile .item-card {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
+}
+
+html.is-mobile .item-body {
+  padding: 6px 7px !important;
+  gap: 5px !important;
+}
+
+html.is-mobile .item-title {
+  font-size: 12.5px !important;
+  line-height: 1.32 !important;
+  min-height: 33px !important;
+}
+
+html.is-mobile .item-meta {
+  gap: 4px !important;
+  flex-wrap: wrap !important;
+}
+
+html.is-mobile .item-meta .btn-sm {
+  min-height: 32px !important;
+  padding: 4px 9px !important;
+  font-size: 12px !important;
+}
+
+html.is-mobile .item-quick-search {
+  opacity: 0.85 !important;
+  min-width: 28px !important;
+  min-height: 28px !important;
+}
+
+/* ---------- 分页条（手机紧凑居中，不溢出） ---------- */
+html.is-mobile .pager-bar {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 6px !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  padding: 6px 0 12px !important;
+}
+
+html.is-mobile .pager-bar .btn {
+  min-height: 34px !important;
+  padding: 5px 9px !important;
+  font-size: 12.5px !important;
+}
+
+html.is-mobile .pager-bar input,
+html.is-mobile .pager-bar select {
+  min-height: 34px !important;
+  font-size: 14px !important; /* 分页数字小框不强占过宽 */
+}
+
+html.is-mobile .pager-bar input[type="number"] {
+  width: 56px !important;
+}
+
+/* ---------- 通用页面容器 ---------- */
+html.is-mobile .container {
+  padding: 10px 10px max(24px, env(safe-area-inset-bottom, 16px)) 10px !important;
+  max-width: 100vw !important;
+  overflow-x: hidden !important;
+}
+
+html.is-mobile .btn,
+html.is-mobile .btn-sm {
+  min-height: 36px;
+}
+
+/* ---------- 弹窗与统一播放器（全宽铺满、触摸手势友好、彻底消除右侧截断） ---------- */
+html.is-mobile .modal {
+  padding: 8px !important;
+  align-items: flex-start !important;
+  justify-content: center !important;
+  overflow-y: auto !important;
+}
+
+html.is-mobile .modal-card,
+html.is-mobile .modal.hcp-floating .hcp-card,
+html.is-mobile .hcp-mpv-card {
+  position: relative !important;
+  top: auto !important;
+  left: auto !important;
+  right: auto !important;
+  transform: none !important;
+  resize: none !important;
+  width: 100% !important;
+  max-width: calc(100vw - 12px) !important;
+  min-width: 0 !important;
+  max-height: calc(100dvh - 16px - env(safe-area-inset-bottom, 0px)) !important;
+  margin: max(4px, env(safe-area-inset-top, 0px)) auto !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  border-radius: 12px !important;
+}
+
+/* 统一视频播放器在手机端左右零留白贴边铺满 */
+html.is-mobile #hcPlayerModal {
+  padding: 0 !important;
+  align-items: stretch !important;
+  background: rgba(5, 8, 14, 0.96) !important;
+  pointer-events: auto !important;
+}
+
+html.is-mobile #hcPlayerModal .hcp-mpv-card {
+  width: 100vw !important;
+  max-width: 100vw !important;
+  min-height: 100dvh !important;
+  max-height: 100dvh !important;
+  margin: 0 !important;
+  padding: 0 0 max(18px, env(safe-area-inset-bottom, 16px)) 0 !important;
+  border-radius: 0 !important;
+  border: 0 !important;
+  background: #0b1018 !important;
+  gap: 0 !important;
+}
+
+html.is-mobile .hcp-mpv-head {
+  flex-wrap: nowrap !important;
+  cursor: default !important;
+  gap: 8px !important;
+  padding: max(8px, env(safe-area-inset-top, 8px)) 10px 8px 10px !important;
+  align-items: center !important;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+html.is-mobile .hcp-title {
+  font-size: 14px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+html.is-mobile .hcp-sub-compact {
+  font-size: 11.5px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+html.is-mobile .hcp-head-actions {
+  flex-wrap: nowrap !important;
+  gap: 5px !important;
+  width: auto !important;
+  justify-content: flex-end;
+}
+
+html.is-mobile #hcpSpeedSel {
+  padding: 4px 6px !important;
+  font-size: 12.5px !important;
+  min-height: 32px !important;
+}
+
+html.is-mobile #hcpSearchSameBtn {
+  padding: 4px 8px !important;
+  font-size: 12px !important;
+  min-height: 32px !important;
+  white-space: nowrap;
+}
+
+html.is-mobile #hcpCloseBtn {
+  min-width: 34px !important;
+  min-height: 34px !important;
+  padding: 4px !important;
+  font-size: 16px !important;
+}
+
+html.is-mobile .hcp-video-wrap:not(.hcp-force-landscape):not(.hcp-fullscreen-fill) {
+  width: 100vw !important;
+  max-width: 100vw !important;
+  height: min(58vw, 48dvh) !important;
+  min-height: 220px !important;
+  max-height: 48dvh !important;
+  border-radius: 0 !important;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 横屏下视频直接铺满屏幕 */
+@media (orientation: landscape) {
+  html.is-mobile .hcp-video-wrap:not(.hcp-force-landscape) {
+    max-height: 78dvh !important;
+    aspect-ratio: auto !important;
+    height: 72dvh !important;
+  }
+}
+
+html.is-mobile .hcp-video-wrap.hcp-osc-visible .hcp-lock-btn,
+html.is-mobile .hcp-video-wrap.hcp-locked .hcp-lock-btn {
+  display: flex !important;
+}
+
+html.is-mobile .hcp-video-wrap:not(.hcp-osc-visible):not(.hcp-locked) .hcp-lock-btn {
+  display: none !important;
+}
+
+html.is-mobile .hcp-osc {
+  padding: 18px 10px 8px 10px !important;
+  gap: 6px !important;
+}
+
+html.is-mobile .hcp-osc-bottom {
+  gap: 6px !important;
+  flex-wrap: nowrap !important;
+}
+
+html.is-mobile .hcp-osc-btn,
+html.is-mobile .hcp-osc-icon-btn {
+  min-width: 34px !important;
+  min-height: 34px !important;
+  font-size: 15px !important;
+  padding: 4px !important;
+}
+
+html.is-mobile .hcp-osc-time {
+  font-size: 11px !important;
+  min-width: auto !important;
+}
+
+html.is-mobile .hcp-seek-wrap {
+  min-height: 32px !important;
+  padding: 10px 0 !important;
+  flex: 1 1 auto !important;
+  min-width: 60px !important;
+}
+
+html.is-mobile .hcp-seek-rail {
+  height: 4px !important;
+}
+
+html.is-mobile .hcp-seek-knob {
+  width: 14px !important;
+  height: 14px !important;
+}
+
+/* 手机端 OSC 内隐藏细小桌面滑块，改用下方触摸快捷栏与滑动面板 */
+html.is-mobile #hcpVolSlider,
+html.is-mobile #hcpBackBtn,
+html.is-mobile #hcpFwdBtn,
+html.is-mobile #hcpOscListBtn,
+html.is-mobile #hcpOscRotateBtn {
+  display: none !important;
+}
+
+/* 手机端专属触摸快捷栏 */
+html.is-mobile .hcp-touch-bar {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 6px !important;
+  padding: 8px 10px !important;
+  background: rgba(15, 23, 42, 0.92);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+html.is-mobile .hcp-tb-btn {
+  flex: 1 1 calc(25% - 6px);
+  min-width: 72px;
+  min-height: 38px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(30, 41, 59, 0.85);
+  color: #e2e8f0;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+html.is-mobile .hcp-tb-btn:active {
+  background: rgba(59, 130, 246, 0.35);
+  border-color: rgba(96, 165, 250, 0.7);
+}
+
+html.is-mobile .hcp-tb-btn.active {
+  background: rgba(59, 130, 246, 0.28);
+  border-color: #60a5fa;
+  color: #fff;
+}
+
+html.is-mobile .hcp-tb-primary {
+  background: rgba(59, 130, 246, 0.28);
+  border-color: rgba(96, 165, 250, 0.55);
+  color: #fff;
+  font-weight: 700;
+}
+
+html.is-mobile .hcp-touch-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: rgba(15, 23, 42, 0.96);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+html.is-mobile .hcp-touch-sliders.hidden {
+  display: none !important;
+}
+
+html.is-mobile .hcp-ts-row {
+  display: grid;
+  grid-template-columns: 64px 1fr 48px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #e2e8f0;
+}
+
+html.is-mobile .hcp-ts-row input[type="range"] {
+  width: 100%;
+  height: 28px;
+  accent-color: #3b82f6;
+}
+
+html.is-mobile .hcp-ts-row span:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+html.is-mobile .hcp-drawer {
+  padding: 10px !important;
+}
+
+html.is-mobile .hcp-drawer-bar {
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 8px !important;
+}
+
+html.is-mobile .hcp-ep-grid {
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)) !important;
+  grid-auto-rows: minmax(38px, auto) !important;
+  align-content: start !important;
+  max-height: 38dvh !important;
+  gap: 6px !important;
+  padding: 2px 2px !important;
+}
+
+html.is-mobile .hcp-ep-btn {
+  min-height: 38px !important;
+  line-height: 1.2 !important;
+  font-size: 12.5px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+/* 手机端信息/设置面板改为视口内全宽浮动，避免被视频矮容器裁切 */
+html.is-mobile .hcp-info-panel {
+  position: fixed !important;
+  left: 10px !important;
+  right: 10px !important;
+  bottom: max(12px, env(safe-area-inset-bottom, 12px)) !important;
+  top: auto !important;
+  width: auto !important;
+  max-width: calc(100vw - 20px) !important;
+  max-height: 68dvh !important;
+  z-index: 10005 !important;
+  border-radius: 14px !important;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.72) !important;
+}
+
+html.is-mobile .hcp-mpv-menu {
+  position: fixed !important;
+  left: 10px !important;
+  right: 10px !important;
+  top: auto !important;
+  bottom: max(12px, env(safe-area-inset-bottom, 12px)) !important;
+  width: auto !important;
+  max-width: calc(100vw - 20px) !important;
+  max-height: 70dvh !important;
+  z-index: 10005 !important;
+  border-radius: 14px !important;
+  scrollbar-width: none !important;
+}
+
+html.is-mobile .hcp-mpv-menu .hcp-menu-list {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 4px 6px !important;
+}
+
+html.is-mobile .hcp-mpv-menu .hcp-menu-item {
+  min-height: 38px !important;
+  padding: 8px 10px !important;
+}
+
+html.is-mobile #hcpPipBtn,
+html.is-mobile #hcpNativePipBtn,
+html.is-mobile .hcp-desktop-only {
+  display: none !important;
+}
+
+html.is-mobile #mvModal .modal-head,
+html.is-mobile #mvModal .row-between,
+html.is-mobile #mvModal .row-gap {
+  flex-wrap: wrap !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+
+html.is-mobile #mvModal video {
+  width: 100% !important;
+  max-height: 44vh !important;
+}
+
+html.is-mobile #mvPlaylist,
+html.is-mobile .mv-playlist {
+  max-height: 30vh !important;
+  overflow-y: auto !important;
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 6px !important;
+}
+
+html.is-mobile .toast {
+  left: 10px !important;
+  right: 10px !important;
+  bottom: max(14px, env(safe-area-inset-bottom, 14px)) !important;
+  max-width: calc(100vw - 20px) !important;
+}

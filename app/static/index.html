@@ -6,7 +6,28 @@
   <meta name="theme-color" content="#0e1219" />
   <title>MediaDownloader · 媒体下载中心</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20261225" />
-  <link rel="stylesheet" href="/static/style.css?v=2.06" />
+  <link rel="stylesheet" href="/static/style.css?v=2.24" />
+  <link rel="stylesheet" href="/static/mobile.css?v=2.24" />
+  <script>
+    (function () {
+      try {
+        var qs = new URLSearchParams(location.search);
+        var qv = qs.get("view");
+        if (qv === "mobile" || qv === "desktop" || qv === "auto") {
+          localStorage.setItem("md_view_mode_v1", qv);
+        }
+        var mode = localStorage.getItem("md_view_mode_v1") || "auto";
+        var isSmall = window.matchMedia && (
+          window.matchMedia("(max-width: 768px)").matches ||
+          (window.matchMedia("(pointer: coarse)").matches && window.matchMedia("(max-width: 960px)").matches)
+        );
+        var useMobile = mode === "mobile" || (mode === "auto" && isSmall);
+        var root = document.documentElement;
+        root.classList.toggle("is-mobile", useMobile);
+        root.dataset.viewMode = mode;
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
   <header class="topbar">
@@ -990,6 +1011,30 @@
           </div>
           <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
             <div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:6px;">
+              <strong>PC 核显硬编对齐与远程唤醒（WOL，可选）</strong>
+              <span class="muted" style="font-size:12px;">PC 需运行 tools/pc_qsv_worker/启动_PC硬编节点.pyw</span>
+            </div>
+            <label class="check-label" style="margin-bottom:10px;display:inline-flex;">
+              <input type="checkbox" id="setHcPcTranscodeEnabled" checked />
+              <span>启用重编码对齐（仅需剧集完美对齐时开启；不勾选则只做无损分段合并）</span>
+            </label>
+            <div class="form-grid">
+              <label>PC 硬编节点地址
+                <input id="setHcPcTranscodeUrl" type="text" placeholder="http://your-pc-ip:8795（留空禁用）" />
+              </label>
+              <label>PC 节点 Token（可选）
+                <input id="setHcPcTranscodeToken" type="text" placeholder="与 PC_WORKER_TOKEN 一致，免密留空" />
+              </label>
+              <label>PC 有线网卡 MAC（WOL）
+                <input id="setHcPcWolMac" type="text" placeholder="AA-BB-CC-DD-EE-FF" />
+              </label>
+              <label>局域网广播地址（WOL）
+                <input id="setHcPcWolBroadcast" type="text" placeholder="255.255.255.255 或 192.168.x.255" />
+              </label>
+            </div>
+          </div>
+          <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
+            <div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:6px;">
               <strong>分类缓存与每日定时刷新</strong>
               <span id="hcCacheStatusText" class="muted" style="font-size:12px;">缓存状态加载中...</span>
             </div>
@@ -1402,9 +1447,12 @@
       </div>
 
       <div id="hcpVideoWrap" class="hcp-video-wrap hcp-osc-visible">
-        <video id="hcpVideo" playsinline preload="metadata"></video>
+        <video id="hcpVideo" playsinline webkit-playsinline preload="metadata"></video>
+        <div id="hcpDimLayer" class="hcp-dim-layer"></div>
         <div id="hcpOverlay" class="hcp-overlay hidden"></div>
         <div id="hcpHud" class="hcp-hud hidden"></div>
+        <div id="hcpGestureHud" class="hcp-gesture-hud hidden"></div>
+        <button type="button" id="hcpLockBtn" class="hcp-lock-btn hidden" title="锁定/解锁触摸操作">🔓</button>
 
         <!-- mpv 风格左上 ☰ 弹出菜单 -->
         <div id="hcpMpvMenu" class="hcp-mpv-menu hidden" role="menu">
@@ -1416,6 +1464,7 @@
             <button type="button" class="hcp-menu-item" data-act="prefs"><span>步进与音量设置</span></button>
             <button type="button" class="hcp-menu-item" data-act="stats"><span>媒体信息 / 统计</span><kbd>I</kbd></button>
             <button type="button" class="hcp-menu-item" data-act="shot"><span>截图保存 PNG</span><kbd>S</kbd></button>
+            <button type="button" class="hcp-menu-item" data-act="fit"><span id="hcpMenuFitTxt">画面填充：适应</span></button>
             <button type="button" class="hcp-menu-item" data-act="rotate"><span>横竖屏旋转</span></button>
             <button type="button" class="hcp-menu-item" data-act="autonext"><span id="hcpMenuAutoNextTxt">自动连播：开</span></button>
             <button type="button" class="hcp-menu-item" data-act="restart"><span>重头播放本集</span></button>
@@ -1467,6 +1516,33 @@
         </div>
       </div>
 
+      <!-- 手机端专属触摸快捷栏（替代键盘快捷键，桌面端自动隐藏） -->
+      <div id="hcpTouchBar" class="hcp-touch-bar">
+        <button type="button" id="hcpTbBack" class="hcp-tb-btn" title="快退">« -10s</button>
+        <button type="button" id="hcpTbPlay" class="hcp-tb-btn hcp-tb-primary" title="播放/暂停">▶</button>
+        <button type="button" id="hcpTbFwd" class="hcp-tb-btn" title="快进">+10s »</button>
+        <button type="button" id="hcpTbSpeed" class="hcp-tb-btn" title="切换倍速">1.0x</button>
+        <button type="button" id="hcpTbBright" class="hcp-tb-btn" title="调节画面亮度">☀ 100%</button>
+        <button type="button" id="hcpTbVol" class="hcp-tb-btn" title="静音/音量">🔊 100%</button>
+        <button type="button" id="hcpTbFit" class="hcp-tb-btn" title="画面适应/铺满">适应</button>
+        <button type="button" id="hcpTbList" class="hcp-tb-btn" title="展开/收起选集">选集</button>
+        <button type="button" id="hcpTbRotate" class="hcp-tb-btn" title="横竖屏铺满切换">↻ 横屏</button>
+        <button type="button" id="hcpTbPrefs" class="hcp-tb-btn" title="步进与音量设置">⚙ 设置</button>
+        <button type="button" id="hcpTbLock" class="hcp-tb-btn" title="锁屏防误触">🔓 锁屏</button>
+      </div>
+      <div id="hcpTouchSliders" class="hcp-touch-sliders hidden">
+        <label class="hcp-ts-row">
+          <span>☀ 亮度</span>
+          <input id="hcpBrightRange" type="range" min="25" max="130" step="1" value="100" />
+          <span id="hcpBrightVal">100%</span>
+        </label>
+        <label class="hcp-ts-row">
+          <span>🔊 音量</span>
+          <input id="hcpTouchVolRange" type="range" min="0" max="1" step="0.01" value="1" />
+          <span id="hcpTouchVolVal">100%</span>
+        </label>
+      </div>
+
       <!-- 可折叠播放列表抽屉（选集/多季/外部播放） -->
       <div id="hcpDrawer" class="hcp-drawer hidden">
         <div class="row-between hcp-drawer-bar">
@@ -1515,7 +1591,7 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="/static/hls.min.js?v=1.5.18"></script>
-  <script src="/static/app.js?v=2.14"></script>
+  <script src="/static/app.js?v=2.24"></script>
 <div id="hcSnapModal" class="modal hidden">
   <div class="modal-card" style="max-width:680px;width:94vw;">
     <div class="modal-head">

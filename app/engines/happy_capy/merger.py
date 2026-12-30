@@ -36,7 +36,7 @@ def probe_media_info(file_path: Path, timeout: float = 20.0) -> dict[str, Any] |
         cmd = [
             "ffprobe",
             "-v", "error",
-            "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,sample_rate,channels",
+            "-show_entries", "format=duration:stream=codec_type,codec_name,codec_tag_string,width,height,sample_rate,channels",
             "-of", "json",
             str(file_path),
         ]
@@ -46,6 +46,7 @@ def probe_media_info(file_path: Path, timeout: float = 20.0) -> dict[str, Any] |
         data = json.loads(res.stdout or "{}")
         dur = float((data.get("format") or {}).get("duration") or 0.0)
         v_sig = ("", 0, 0)
+        v_tag = ""
         a_sig = ("", "", 0)
         for st in (data.get("streams") or []):
             ctype = st.get("codec_type")
@@ -55,6 +56,7 @@ def probe_media_info(file_path: Path, timeout: float = 20.0) -> dict[str, Any] |
                     int(st.get("width") or 0),
                     int(st.get("height") or 0),
                 )
+                v_tag = str(st.get("codec_tag_string") or "")
             elif ctype == "audio" and not a_sig[0]:
                 a_sig = (
                     str(st.get("codec_name") or ""),
@@ -65,6 +67,7 @@ def probe_media_info(file_path: Path, timeout: float = 20.0) -> dict[str, Any] |
             "path": file_path,
             "size": int(file_path.stat().st_size),
             "duration": max(0.0, dur),
+            "v_tag": v_tag,
             "signature": (v_sig, a_sig),
         }
     except Exception:
@@ -115,8 +118,8 @@ def _group_episodes(
             cur_size = item_size
             cur_sig = item["signature"]
             continue
-        # 编码参数变化时强制切分新卷，避免 concat copy 花屏或音画不同步
-        sig_changed = item["signature"] != cur_sig
+        # 编码参数或视频标签(hvc1/hev1)变化时强制切分新卷，避免 concat copy 花屏、卡顿或音画不同步
+        sig_changed = item["signature"] != cur_sig or (item.get("v_tag") and cur[0].get("v_tag") and item.get("v_tag") != cur[0].get("v_tag"))
         size_exceeded = max_bytes > 0 and (cur_size + item_size) > max_bytes
         if mode == "season":
             need_split = sig_changed or size_exceeded
@@ -139,13 +142,36 @@ def _group_episodes(
     return groups
 
 
+def verify_decode_health(out_file: Path, duration_sec: float, timeout: float = 20.0) -> tuple[bool, str]:
+    """对封装后的视频抽检开头/中间/末尾 3 个时间点解码健康度，拦截参数集混拼与 DTS 倒退。"""
+    dur = max(0.0, float(duration_sec or 0.0))
+    pts = [1.0]
+    if dur > 12.0:
+        pts.append(round(dur * 0.5, 1))
+    if dur > 15.0:
+        pts.append(round(dur - 5.0, 1))
+    for t in pts:
+        try:
+            rr = subprocess.run(
+                ["ffmpeg", "-v", "error", "-ss", f"{t:.1f}", "-t", "1", "-i", str(out_file), "-f", "null", "-"],
+                capture_output=True, text=True, timeout=timeout,
+            )
+            err_lines = [ln.strip() for ln in (rr.stderr or "").splitlines() if ln.strip()]
+            if rr.returncode != 0 or err_lines:
+                detail = err_lines[0][:120] if err_lines else f"ffmpeg rc={rr.returncode}"
+                return False, f"解码校验失败 @{t:.0f}s：{detail}"
+        except Exception as exc:
+            return False, f"解码校验异常 @{t:.0f}s：{exc}"
+    return True, "ok"
+
+
 def verify_merged_output(
     out_file: Path,
     source_eps: list[dict[str, Any]],
     min_size_ratio: float = 0.95,
     max_dur_diff_sec: float = 2.0,
 ) -> tuple[bool, str, dict[str, Any]]:
-    """三重校验：文件存在 + 体积 >= 原总和 95% + 时长误差 <= 2.0s。"""
+    """四重校验：文件存在 + 体积 >= 原总和 95% + 时长误差 <= 2.0s + 开头/中间/末尾解码健康抽检。"""
     src_size = sum(int(e["size"]) for e in source_eps)
     src_dur = sum(float(e["duration"]) for e in source_eps)
     if not out_file.is_file():
@@ -171,6 +197,13 @@ def verify_merged_output(
             f"时长校验未通过：合并 {out_dur:.2f}s vs 原总和 {src_dur:.2f}s (误差 {dur_diff:.2f}s > {max_dur_diff_sec:.1f}s)",
             {"src_dur": round(src_dur, 2), "out_dur": round(out_dur, 2), "dur_diff": round(dur_diff, 2)},
         )
+    dec_ok, dec_msg = verify_decode_health(out_file, out_dur)
+    if not dec_ok:
+        return (
+            False,
+            dec_msg,
+            {"src_size": src_size, "out_size": out_size, "src_dur": round(src_dur, 2), "out_dur": round(out_dur, 2)},
+        )
     return (
         True,
         "ok",
@@ -181,6 +214,7 @@ def verify_merged_output(
             "src_dur": round(src_dur, 2),
             "out_dur": round(out_dur, 2),
             "dur_diff": round(dur_diff, 2),
+            "decode_check": "ok",
         },
     )
 
