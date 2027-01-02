@@ -191,6 +191,8 @@ html.is-mobile body {
   width: 100% !important;
   max-width: 100vw !important;
   overflow-x: hidden !important;
+  background: #0b1018 !important;
+  color-scheme: dark;
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
 }
@@ -506,6 +508,11 @@ html.is-mobile .item-card {
   overflow: hidden !important;
 }
 
+html.is-mobile .cover-wrap.is-portrait,
+html.is-mobile .items-grid.grid-portrait .cover-wrap {
+  aspect-ratio: 3 / 4 !important;
+}
+
 html.is-mobile .item-body {
   padding: 6px 7px !important;
   gap: 5px !important;
@@ -653,9 +660,7 @@ html.is-mobile .hcp-head-actions {
 }
 
 html.is-mobile #hcpSpeedSel {
-  padding: 4px 6px !important;
-  font-size: 12.5px !important;
-  min-height: 32px !important;
+  display: none !important;
 }
 
 html.is-mobile #hcpSearchSameBtn {
@@ -675,13 +680,30 @@ html.is-mobile #hcpCloseBtn {
 html.is-mobile .hcp-video-wrap:not(.hcp-force-landscape):not(.hcp-fullscreen-fill) {
   width: 100vw !important;
   max-width: 100vw !important;
-  height: min(58vw, 48dvh) !important;
-  min-height: 220px !important;
-  max-height: 48dvh !important;
+  height: min(58vw, 44dvh) !important;
+  min-height: 210px !important;
+  max-height: 44dvh !important;
   border-radius: 0 !important;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+}
+
+/* 竖屏短剧（videoHeight > videoWidth）：手机竖屏下自动拉高贴合 9:16，完整显示人物与字幕不裁切 */
+@media (orientation: portrait) {
+  html.is-mobile .hcp-video-wrap.hcp-is-portrait-video:not(.hcp-force-landscape):not(.hcp-fullscreen-fill) {
+    height: min(62dvh, 132vw) !important;
+    max-height: 62dvh !important;
+    min-height: 360px !important;
+  }
+}
+
+html.is-mobile .hcp-lock-btn {
+  left: 8px !important;
+  width: 34px !important;
+  height: 34px !important;
+  font-size: 14px !important;
+  opacity: 0.72 !important;
 }
 
 /* 横屏下视频直接铺满屏幕 */
@@ -933,4 +955,25 @@ html.is-mobile .toast {
   right: 10px !important;
   bottom: max(14px, env(safe-area-inset-bottom, 14px)) !important;
   max-width: calc(100vw - 20px) !important;
+}
+
+/* 统一队列操作按钮与图文换源弹窗移动端适配 */
+html.is-mobile .task-card .row-between {
+  flex-wrap: wrap !important;
+  gap: 6px !important;
+}
+
+html.is-mobile .task-card .row-between > div:last-child {
+  flex-wrap: wrap !important;
+  white-space: normal !important;
+}
+
+html.is-mobile .uq-src-card {
+  flex-wrap: nowrap !important;
+  gap: 8px !important;
+}
+
+html.is-mobile .uq-src-cover {
+  width: 56px !important;
+  height: 75px !important;
 }

@@ -83,6 +83,16 @@ async def search_videos(
     )
 
 
+@router.get("/playlist_preview")
+async def playlist_preview(url: str = Query(..., min_length=8, max_length=1024)) -> dict[str, Any]:
+    try:
+        return await run_in_threadpool(svc.preview_playlist, url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"获取选集列表失败: {exc}") from exc
+
+
 @router.get("/cover")
 async def proxy_cover(url: str = Query(..., min_length=8, max_length=1024)) -> Response:
     try:
@@ -258,7 +268,7 @@ def get_unified_tasks() -> list[dict[str, Any]]:
                 "status": st,
                 "progress": float(it.get("progress") or (100.0 if st == "completed" else 0.0)),
                 "speed": it.get("note") or "",
-                "file_path": str(svc.BILI_DOWNLOAD_DIR if it.get("platform") == "bilibili" else svc.YT_DOWNLOAD_DIR),
+                "file_path": str(it.get("file_path") or it.get("last_file_path") or it.get("output_dir") or (svc.BILI_DOWNLOAD_DIR if it.get("platform") == "bilibili" else svc.YT_DOWNLOAD_DIR)),
                 "error_msg": it.get("note") if st == "failed" else "",
                 "created_at": it.get("added_at") or it.get("started_at") or "",
                 "updated_at": it.get("finished_at") or it.get("started_at") or it.get("added_at") or "",

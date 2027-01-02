@@ -258,6 +258,145 @@ def enqueue_inputs(
     return {"added": len(added_items), "skipped": skipped, "items": added_items}
 
 
+def preview_playlist(url: str) -> Dict[str, Any]:
+    """预览 B站分P/合集 或 YouTube 播放列表条目，供用户在弹窗中查看并勾选下载。"""
+    u = (url or "").strip()
+    if not u:
+        raise ValueError("缺少视频或播放列表链接")
+    plat, kind, norm_url, default_label = classify_target(u, include_playlist=True)
+
+    # B站优先使用官方 view 接口（秒出分P和合集，无需启动 yt-dlp 子进程）
+    if plat == "bilibili":
+        m = re.search(r"/(BV[0-9A-Za-z]+)", norm_url, re.IGNORECASE)
+        if m:
+            bvid = m.group(1)
+            try:
+                with httpx.Client(timeout=10.0, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"}) as cli:
+                    r = cli.get(f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}")
+                    data = (r.json() or {}).get("data") or {}
+                if data:
+                    ugc = data.get("ugc_season")
+                    if isinstance(ugc, dict):
+                        entries: List[Dict[str, Any]] = []
+                        seen: set[str] = set()
+                        for sec in ugc.get("sections") or []:
+                            for ep in sec.get("episodes") or []:
+                                ebv = str(ep.get("bvid") or "").strip()
+                                if not ebv or ebv in seen:
+                                    continue
+                                seen.add(ebv)
+                                arc = ep.get("arc") or {}
+                                dur = int(arc.get("duration") or ep.get("duration") or 0)
+                                entries.append({
+                                    "index": len(entries) + 1,
+                                    "title": str(ep.get("title") or arc.get("title") or ebv).strip(),
+                                    "url": f"https://www.bilibili.com/video/{ebv}",
+                                    "duration": dur,
+                                    "is_current": ebv.lower() == bvid.lower(),
+                                })
+                        if len(entries) > 1:
+                            return {
+                                "platform": "bilibili",
+                                "collection_type": "season",
+                                "title": str(ugc.get("title") or data.get("title") or default_label).strip(),
+                                "total": len(entries),
+                                "is_single": False,
+                                "entries": entries,
+                            }
+                    pages = data.get("pages") or []
+                    if len(pages) > 1:
+                        entries = []
+                        for i, pg in enumerate(pages, start=1):
+                            entries.append({
+                                "index": i,
+                                "title": str(pg.get("part") or f"P{i}").strip(),
+                                "url": f"https://www.bilibili.com/video/{bvid}?p={i}",
+                                "duration": int(pg.get("duration") or 0),
+                                "is_current": i == 1,
+                            })
+                        return {
+                            "platform": "bilibili",
+                            "collection_type": "multipart",
+                            "title": str(data.get("title") or default_label).strip(),
+                            "total": len(entries),
+                            "is_single": False,
+                            "entries": entries,
+                        }
+                    return {
+                        "platform": "bilibili",
+                        "collection_type": "single",
+                        "title": str(data.get("title") or default_label).strip(),
+                        "total": 1,
+                        "is_single": True,
+                        "entries": [{
+                            "index": 1,
+                            "title": str(data.get("title") or default_label).strip(),
+                            "url": f"https://www.bilibili.com/video/{bvid}",
+                            "duration": int(data.get("duration") or 0),
+                            "is_current": True,
+                        }],
+                    }
+            except Exception as exc:
+                append_log("WARN", f"预览 B站选集接口异常 ({bvid}): {exc}，回退 yt-dlp")
+
+    # YouTube 或 B站回退：使用 yt-dlp --flat-playlist --dump-single-json 快速读取
+    settings = load_global_settings(include_secrets=True)
+    proxy_url = str(settings.get("proxy_url") or "").strip()
+    cmd = ["yt-dlp", "--flat-playlist", "--dump-single-json", "--no-warnings", "--playlist-end", "120"]
+    if plat == "youtube" and proxy_url:
+        cmd.extend(["--proxy", proxy_url])
+    cfile = _cookie_file_for(plat)
+    if cfile:
+        cmd.extend(["--cookies", str(cfile)])
+    cmd.append(norm_url)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    if proc.returncode != 0 or not (proc.stdout or "").strip():
+        err = (proc.stderr or "").strip().splitlines()
+        raise RuntimeError(err[-1] if err else "读取选集列表失败")
+    info = json.loads(proc.stdout)
+    raw_entries = info.get("entries")
+    if isinstance(raw_entries, list) and raw_entries:
+        entries = []
+        for i, ent in enumerate(raw_entries, start=1):
+            if not isinstance(ent, dict):
+                continue
+            eid = str(ent.get("id") or "").strip()
+            eurl = str(ent.get("url") or ent.get("webpage_url") or "").strip()
+            if eurl and not eurl.startswith("http"):
+                eurl = f"https://www.youtube.com/watch?v={eid}" if plat == "youtube" else eurl
+            elif not eurl and eid and plat == "youtube":
+                eurl = f"https://www.youtube.com/watch?v={eid}"
+            entries.append({
+                "index": i,
+                "title": str(ent.get("title") or f"第 {i} 项").strip(),
+                "url": eurl or norm_url,
+                "duration": int(ent.get("duration") or 0),
+                "is_current": False,
+            })
+        return {
+            "platform": plat,
+            "collection_type": "playlist" if len(entries) > 1 else "single",
+            "title": str(info.get("title") or default_label).strip(),
+            "total": len(entries),
+            "is_single": len(entries) <= 1,
+            "entries": entries,
+        }
+    return {
+        "platform": plat,
+        "collection_type": "single",
+        "title": str(info.get("title") or default_label).strip(),
+        "total": 1,
+        "is_single": True,
+        "entries": [{
+            "index": 1,
+            "title": str(info.get("title") or default_label).strip(),
+            "url": str(info.get("webpage_url") or norm_url),
+            "duration": int(info.get("duration") or 0),
+            "is_current": True,
+        }],
+    }
+
+
 def _inspect_bili_collection(url: str) -> Tuple[str, str, List[str]]:
     """探测 B站 BV 链接属于单集、多P(multipart)还是合集(ugc_season)。
     返回 (collection_type, collection_title, ep_urls)。
@@ -475,6 +614,19 @@ def _run_ytdlp_once(
                     source_url=page_url,
                 )
                 fpath = consolidate_same_title(fpath.parent, clean_stem, track_file=fpath) or fpath
+                with STATE_LOCK:
+                    cur = QUEUE_STATE.get("current")
+                    if cur and cur["id"] == task["id"]:
+                        cur["last_file_path"] = str(fpath)
+                        cur["output_dir"] = str(fpath.parent)
+                        # 单部记录具体文件，多部/合集记录目录以便连播整套
+                        if downloaded_cnt <= 1:
+                            cur["file_path"] = str(fpath)
+                        else:
+                            cur["file_path"] = str(fpath.parent)
+                    task["last_file_path"] = str(fpath)
+                    task["output_dir"] = str(fpath.parent)
+                    task["file_path"] = str(fpath) if downloaded_cnt <= 1 else str(fpath.parent)
                 append_log("INFO", f"已落盘: {fpath.name}")
             continue
 

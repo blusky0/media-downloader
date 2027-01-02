@@ -24,6 +24,7 @@ from .db import (
     get_downloaded_map,
     get_provider_proxy,
     get_stats,
+    get_task,
     init_db,
     list_downloaded_items,
     list_tasks,
@@ -1491,10 +1492,180 @@ async def cancel_task(task_id: int) -> dict[str, Any]:
     return {"ok": True}
 
 
+_TASK_SOURCES_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_TASK_SOURCES_TTL = 600.0
+
+
+def _safe_delete_task_files(raw_path: str) -> dict[str, Any]:
+    """安全删除任务对应的季/剧集目录，严禁越界误删下载根目录或组件根目录。"""
+    import shutil
+    from pathlib import Path
+
+    if not raw_path:
+        return {"deleted_files": False, "reason": "no_path"}
+    try:
+        base = Path(DOWNLOAD_DIR).resolve()
+        target = Path(raw_path).resolve()
+        if target.is_file():
+            target = target.parent
+        # 必须在 DOWNLOAD_DIR 内，且至少深入 2 层（禁止删 /HappyCapy 或 /HappyCapy/<组件>）
+        rel = target.relative_to(base)
+        if len(rel.parts) < 2:
+            return {"deleted_files": False, "reason": "protected_path"}
+        if not target.exists():
+            return {"deleted_files": False, "reason": "not_exists"}
+        shutil.rmtree(target)
+        # 若父级剧集目录已空（或仅剩 metadata），顺便清理空父目录
+        parent = target.parent
+        try:
+            prel = parent.relative_to(base)
+            if len(prel.parts) >= 2 and parent.exists():
+                rem = list(parent.iterdir())
+                if not rem or all(p.is_file() and p.suffix.lower() in (".nfo", ".jpg", ".jpeg", ".png", ".json") for p in rem):
+                    shutil.rmtree(parent)
+        except Exception:
+            pass
+        return {"deleted_files": True, "deleted_path": str(target)}
+    except ValueError:
+        return {"deleted_files": False, "reason": "out_of_root"}
+    except Exception as exc:
+        return {"deleted_files": False, "reason": str(exc)}
+
+
 @router.delete("/tasks/{task_id}")
-async def remove_task(task_id: int) -> dict[str, Any]:
+async def remove_task(task_id: int, delete_files: bool = Query(False)) -> dict[str, Any]:
+    task = get_task(task_id)
+    file_res: dict[str, Any] = {"deleted_files": False}
+    if delete_files and task:
+        file_res = _safe_delete_task_files(str(task.get("file_path") or ""))
+        if file_res.get("deleted_files"):
+            try:
+                from .db import _connect
+                conn = _connect()
+                try:
+                    conn.execute(
+                        "DELETE FROM downloaded WHERE provider_id=? AND item_id=?",
+                        (task.get("provider_id"), task.get("item_id")),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+            except Exception:
+                pass
     delete_task(task_id)
-    return {"ok": True}
+    return {"ok": True, **file_res}
+
+
+@router.get("/tasks/{task_id}/sources")
+async def get_task_sources(task_id: int, force: bool = Query(False)) -> dict[str, Any]:
+    """为失败/异常任务在其他组件中按剧名并发检索同名候选源（带 10 分钟缓存）。"""
+    import time
+
+    task = get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="未找到任务")
+    title = str(task.get("title") or "").strip()
+    origin_pid = str(task.get("provider_id") or "").strip()
+    if not title:
+        return {"task_id": task_id, "title": "", "sources": [], "cached": False}
+
+    cache_key = f"{origin_pid}|{title.lower()}"
+    now = time.time()
+    if not force:
+        cached = _TASK_SOURCES_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < _TASK_SOURCES_TTL:
+            return {"task_id": task_id, "title": title, "sources": cached[1], "cached": True}
+
+    kw = extract_search_keyword(title) or title
+    provs = [p for p in (load_providers() or []) if p.get("id") and p.get("id") != origin_pid and p.get("healthy", True) is not False]
+    # 最多并发探测 20 个健康组件，避免耗时过长
+    provs = provs[:20]
+    if not provs:
+        return {"task_id": task_id, "title": title, "sources": [], "cached": False}
+
+    settings = load_settings()
+    cli = HappyCapyClient(str(settings.get("widgets_url") or ""))
+    sem = asyncio.Semaphore(6)
+    results: list[dict[str, Any]] = []
+
+    async def _probe(p: dict[str, Any]) -> None:
+        pid = str(p["id"])
+        ptitle = str(p.get("title") or pid)
+        async with sem:
+            try:
+                resp = await asyncio.wait_for(cli.search_one(pid, ptitle, kw, page=1, timeout=8.0), timeout=9.0)
+                items = resp.get("items") or []
+                for it in items:
+                    it_title = str(it.get("title") or "").strip()
+                    if not it_title:
+                        continue
+                    score = _search_relevance_score(kw, it_title)
+                    if score < 40:
+                        continue
+                    results.append({
+                        "provider_id": pid,
+                        "provider_title": ptitle,
+                        "item_id": str(it.get("id") or it.get("item_id") or ""),
+                        "title": it_title,
+                        "poster_url": str(it.get("posterUrl") or it.get("poster_url") or ""),
+                        "remark": str(it.get("remark") or ""),
+                        "description": str(it.get("description") or it.get("summary") or "")[:160],
+                        "score": score,
+                    })
+            except Exception:
+                return
+
+    await asyncio.gather(*[_probe(p) for p in provs])
+    results.sort(key=lambda x: (-int(x.get("score") or 0), x.get("provider_title") or ""))
+    # 去重同一源同一条目
+    seen: set[tuple[str, str]] = set()
+    uniq: list[dict[str, Any]] = []
+    for r in results:
+        k = (r["provider_id"], r["item_id"])
+        if not r["item_id"] or k in seen:
+            continue
+        seen.add(k)
+        uniq.append(r)
+        if len(uniq) >= 30:
+            break
+
+    _TASK_SOURCES_CACHE[cache_key] = (now, uniq)
+    return {"task_id": task_id, "title": title, "keyword": kw, "sources": uniq, "cached": False}
+
+
+class SwitchSourceRequest(BaseModel):
+    provider_id: str
+    provider_title: str = ""
+    item_id: str
+    title: str
+    poster_url: str = ""
+    remark: str = ""
+
+
+@router.post("/tasks/{task_id}/switch_source")
+async def switch_task_source(task_id: int, req: SwitchSourceRequest) -> dict[str, Any]:
+    """使用选中的候选源重新入队下载（沿用原任务的合并设置）。"""
+    orig = get_task(task_id)
+    if not orig:
+        raise HTTPException(status_code=404, detail="未找到原任务")
+    item = {
+        "provider_id": req.provider_id,
+        "provider_title": req.provider_title or req.provider_id,
+        "item_id": req.item_id,
+        "title": req.title,
+        "poster_url": req.poster_url,
+        "remark": req.remark,
+        "category_title": str(orig.get("category_title") or ""),
+    }
+    res = enqueue_task(
+        item,
+        force=True,
+        merge_mode=str(orig.get("merge_mode") or "none"),
+        merge_value=int(orig.get("merge_value") or 60),
+        max_file_mb=int(orig.get("max_file_mb") or 0),
+        auto_delete_sources=bool(orig.get("auto_delete_sources", True)),
+    )
+    return {"ok": True, **res}
 
 
 class BatchScanRequest(BaseModel):

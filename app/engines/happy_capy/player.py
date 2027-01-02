@@ -92,16 +92,21 @@ _REAL_EP_RE = re.compile(r"^(?:第\s*\d+\s*[集话期部]|ep?\s*\d+\b|p\s*\d+\b|
 _STATIC_FAKE_REC_PROVIDERS = {"ikanx", "xingkongyy"}
 
 
+def _ep_label(ep: dict[str, Any]) -> str:
+    """优先取 episode_title，避免部分组件将 title 统一填为剧名时误判长剧正片为推荐视频。"""
+    return str(ep.get("episode_title") or ep.get("title") or "").strip()
+
+
 def _mark_rec_episodes(episodes: list[dict[str, Any]], provider_id: str = "") -> list[dict[str, Any]]:
     """智能识别「ep1=正片 + 后续为推荐视频」场景；静态重复池仅保留正片，真实推荐标短名称。"""
     if len(episodes) < 2:
         return episodes
-    t0 = str(episodes[0].get("title") or "").strip().lower()
+    t0 = _ep_label(episodes[0]).lower()
     is_main_key = (t0 in _MAIN_TITLE_KEYS) or t0.startswith("▶ 当前播放") or t0.startswith("当前播放")
     rest = episodes[1:]
     rec_like = sum(
         1 for ep in rest
-        if len(str(ep.get("title") or "").strip()) >= 8 and not _REAL_EP_RE.match(str(ep.get("title") or "").strip())
+        if len(_ep_label(ep)) >= 8 and not _REAL_EP_RE.match(_ep_label(ep))
     )
     if not is_main_key and rec_like < max(1, int(len(rest) * 0.8)):
         return episodes
@@ -113,11 +118,11 @@ def _mark_rec_episodes(episodes: list[dict[str, Any]], provider_id: str = "") ->
         return [episodes[0]]
     episodes[0]["is_rec"] = False
     episodes[0]["short_label"] = "正片"
-    main_t = str(episodes[0].get("title") or "").strip()
+    main_t = _ep_label(episodes[0])
     out = [episodes[0]]
     seen_rec = {main_t} if main_t else set()
     for ep in rest:
-        rt = str(ep.get("title") or "").strip()
+        rt = _ep_label(ep)
         if rt and rt in seen_rec:
             continue
         if rt:

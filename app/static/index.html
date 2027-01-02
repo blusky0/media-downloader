@@ -3,11 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0e1219" />
+  <meta name="theme-color" content="#0b1018" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>MediaDownloader · 媒体下载中心</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20261225" />
-  <link rel="stylesheet" href="/static/style.css?v=2.24" />
-  <link rel="stylesheet" href="/static/mobile.css?v=2.24" />
+  <link rel="stylesheet" href="/static/style.css?v=2.31" />
+  <link rel="stylesheet" href="/static/mobile.css?v=2.31" />
   <script>
     (function () {
       try {
@@ -1467,6 +1470,8 @@
             <button type="button" class="hcp-menu-item" data-act="fit"><span id="hcpMenuFitTxt">画面填充：适应</span></button>
             <button type="button" class="hcp-menu-item" data-act="rotate"><span>横竖屏旋转</span></button>
             <button type="button" class="hcp-menu-item" data-act="autonext"><span id="hcpMenuAutoNextTxt">自动连播：开</span></button>
+            <button type="button" class="hcp-menu-item" data-act="catautonext"><span id="hcpMenuCatAutoNextTxt">分类连播：开</span></button>
+            <button type="button" class="hcp-menu-item" data-act="nextitem"><span>切换下一部视频</span></button>
             <button type="button" class="hcp-menu-item" data-act="restart"><span>重头播放本集</span></button>
             <button type="button" class="hcp-menu-item" data-act="searchsame"><span>复制标题到搜索栏</span></button>
             <button type="button" class="hcp-menu-item" data-act="m3u"><span>导出整季 .m3u</span></button>
@@ -1508,7 +1513,7 @@
             </div>
             <span id="hcpRemTime" class="hcp-osc-time hcp-osc-rem">-00:00:00</span>
             <button type="button" id="hcpMuteBtn" class="hcp-osc-btn" title="静音/取消静音（M）">🔊</button>
-            <input id="hcpVolSlider" class="hcp-vol-slider" type="range" min="0" max="1" step="0.01" value="1" title="音量（↑/↓）" />
+            <input id="hcpVolSlider" class="hcp-vol-slider" type="range" min="0" max="3" step="0.01" value="1" title="音量 0%-300%（↑/↓）" />
             <button type="button" id="hcpOscListBtn" class="hcp-osc-icon-btn" style="flex:0 0 auto;font-size:12px" title="播放列表 / 选集（L）">选集</button>
             <button type="button" id="hcpOscRotateBtn" class="hcp-osc-icon-btn" style="flex:0 0 auto;font-size:12px" title="横竖屏旋转">横竖屏</button>
             <button type="button" id="hcpFullBtn" class="hcp-osc-btn" title="全屏（F）">⛶</button>
@@ -1523,9 +1528,10 @@
         <button type="button" id="hcpTbFwd" class="hcp-tb-btn" title="快进">+10s »</button>
         <button type="button" id="hcpTbSpeed" class="hcp-tb-btn" title="切换倍速">1.0x</button>
         <button type="button" id="hcpTbBright" class="hcp-tb-btn" title="调节画面亮度">☀ 100%</button>
-        <button type="button" id="hcpTbVol" class="hcp-tb-btn" title="静音/音量">🔊 100%</button>
+        <button type="button" id="hcpTbVol" class="hcp-tb-btn" title="静音/音量">音量 100%</button>
         <button type="button" id="hcpTbFit" class="hcp-tb-btn" title="画面适应/铺满">适应</button>
         <button type="button" id="hcpTbList" class="hcp-tb-btn" title="展开/收起选集">选集</button>
+        <button type="button" id="hcpTbNextItem" class="hcp-tb-btn" title="切换到分类内下一部视频">下一部</button>
         <button type="button" id="hcpTbRotate" class="hcp-tb-btn" title="横竖屏铺满切换">↻ 横屏</button>
         <button type="button" id="hcpTbPrefs" class="hcp-tb-btn" title="步进与音量设置">⚙ 设置</button>
         <button type="button" id="hcpTbLock" class="hcp-tb-btn" title="锁屏防误触">🔓 锁屏</button>
@@ -1537,8 +1543,8 @@
           <span id="hcpBrightVal">100%</span>
         </label>
         <label class="hcp-ts-row">
-          <span>🔊 音量</span>
-          <input id="hcpTouchVolRange" type="range" min="0" max="1" step="0.01" value="1" />
+          <span>音量</span>
+          <input id="hcpTouchVolRange" type="range" min="0" max="3" step="0.01" value="1" />
           <span id="hcpTouchVolVal">100%</span>
         </label>
       </div>
@@ -1549,6 +1555,9 @@
           <div class="row-gap" style="flex-wrap:wrap;gap:6px">
             <span class="hcp-drawer-label">播放列表</span>
             <label class="check-label hcp-check"><input type="checkbox" id="hcpAutoNext" checked /> 连播</label>
+            <label class="check-label hcp-check" title="当前视频全部正片播完（跳过推荐）后，自动接播分类内下一个视频"><input type="checkbox" id="hcpCatAutoNext" checked /> 分类连播</label>
+            <button id="hcpPrevItemBtn" type="button" class="btn btn-ghost btn-sm hidden" title="切换到分类内上一部视频">上一部</button>
+            <button id="hcpNextItemBtn" type="button" class="btn btn-ghost btn-sm hidden" title="切换到分类内下一部视频">下一部</button>
             <button id="hcpRestartBtn" class="btn btn-ghost btn-sm hidden">重头播</button>
           </div>
           <div class="row-gap" style="flex-wrap:wrap;gap:6px">
@@ -1591,7 +1600,61 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="/static/hls.min.js?v=1.5.18"></script>
-  <script src="/static/app.js?v=2.24"></script>
+  <script src="/static/app.js?v=2.31"></script>
+<div id="uqSourcesModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card hs-card" style="max-width:720px;width:94vw;">
+    <div class="row-between" style="margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+      <div style="min-width:0;flex:1;">
+        <strong id="uqSrcTitle" style="font-size:15px;">换源重试</strong>
+        <span id="uqSrcMeta" class="muted" style="margin-left:8px;font-size:12px;"></span>
+      </div>
+      <div class="row-gap">
+        <button id="uqSrcRefreshBtn" type="button" class="btn btn-secondary btn-sm">刷新源</button>
+        <button id="uqSrcCloseBtn" type="button" class="btn btn-ghost btn-sm">关闭</button>
+      </div>
+    </div>
+    <div id="uqSrcList" style="display:flex;flex-direction:column;gap:8px;max-height:62vh;overflow-y:auto;"></div>
+  </div>
+</div>
+
+<div id="uqDeleteModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card" style="max-width:440px;width:92vw;">
+    <div class="row-between" style="margin-bottom:8px;">
+      <strong style="font-size:15px;">删除任务</strong>
+      <button id="uqDelCloseBtn" type="button" class="btn btn-ghost btn-sm">关闭</button>
+    </div>
+    <div id="uqDelDesc" class="muted" style="font-size:13px;line-height:1.55;margin-bottom:14px;"></div>
+    <div class="row-gap" style="justify-content:flex-end;flex-wrap:wrap;">
+      <button id="uqDelCancelBtn" type="button" class="btn btn-ghost btn-sm">取消</button>
+      <button id="uqDelRecordBtn" type="button" class="btn btn-secondary btn-sm">仅删除记录</button>
+      <button id="uqDelFilesBtn" type="button" class="btn btn-warn btn-sm">删除记录并删文件夹</button>
+    </div>
+  </div>
+</div>
+<div id="vsPlaylistModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card hs-card" style="max-width:680px;width:94vw;">
+    <div class="row-between" style="margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+      <div style="min-width:0;flex:1;">
+        <strong id="vsPlTitle" style="font-size:15px;">选集预览</strong>
+        <span id="vsPlMeta" class="muted" style="margin-left:8px;font-size:12px;"></span>
+      </div>
+      <button id="vsPlCloseBtn" type="button" class="btn btn-secondary btn-sm">关闭</button>
+    </div>
+    <div class="row-between" style="margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+      <div class="row-gap">
+        <button id="vsPlSelAllBtn" type="button" class="btn btn-ghost btn-sm">全选</button>
+        <button id="vsPlSelInvBtn" type="button" class="btn btn-ghost btn-sm">反选</button>
+        <button id="vsPlSelNoneBtn" type="button" class="btn btn-ghost btn-sm">清空</button>
+      </div>
+      <span id="vsPlCount" class="muted" style="font-size:12px;">已选 0 项</span>
+    </div>
+    <div id="vsPlList" class="hs-list" style="max-height:52vh;overflow-y:auto;display:flex;flex-direction:column;gap:6px;"></div>
+    <div class="hs-foot" style="margin-top:10px;justify-content:flex-end;gap:8px;">
+      <button id="vsPlCancelBtn" type="button" class="btn btn-ghost btn-sm">取消</button>
+      <button id="vsPlEnqueueBtn" type="button" class="btn btn-primary btn-sm" disabled>下载已选 (0)</button>
+    </div>
+  </div>
+</div>
 <div id="hcSnapModal" class="modal hidden">
   <div class="modal-card" style="max-width:680px;width:94vw;">
     <div class="modal-head">
